@@ -25,6 +25,16 @@ api:
 
 worker:
   replicaCount: 1
+  # A cycle's card GETs pooled ~400 idle TLS connections and OOMKilled 256Mi
+  # (2026-11-28); they now close per response. A probe backlog (every agent
+  # stale) still peaks near 340Mi, so the limit keeps headroom above that.
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      cpu: 200m
+      memory: 512Mi
 
 frontend:
   replicaCount: 1

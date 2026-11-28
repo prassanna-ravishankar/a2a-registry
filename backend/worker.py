@@ -4,6 +4,7 @@
 import asyncio
 import json
 import time
+from collections import Counter
 from datetime import timedelta
 from pathlib import Path
 from typing import Any, Optional
@@ -348,6 +349,18 @@ async def refresh_agent_metadata(
     return written
 
 
+def health_check_session() -> aiohttp.ClientSession:
+    """One session for a cycle's card GETs, closing each connection after its response.
+
+    Every agent is a different host fetched once per cycle, so a kept-alive
+    connection is never reused; it only sits in the pool for aiohttp's 15s
+    keepalive holding its TLS buffers (256 KiB read buffer each in CPython).
+    With batches of 50 a second apart that pool reached ~400 idle connections
+    and OOMKilled the 256Mi worker.
+    """
+    return aiohttp.ClientSession(connector=aiohttp.TCPConnector(force_close=True))
+
+
 async def check_agent_health(
     agent,
     session: aiohttp.ClientSession,
@@ -363,6 +376,8 @@ async def check_agent_health(
         session: Aiohttp session for making requests
         health_repo: Repository for recording results
         agent_repo: Repository for recording conformance/metadata updates
+
+    Returns the reason a card review was deferred (no Jev request sent), else None.
     """
     agent_id = agent.id
     well_known_uri = str(agent.wellKnownURI)
@@ -442,13 +457,16 @@ async def check_agent_health(
             # stored data or registry-owned fields. See #153/#158/#166 and the
             # PR #154 review. If validation above raised, strict_errors stays None
             # and refresh_agent_metadata re-validates.
+            deferral = None
             try:
                 await refresh_agent_metadata(
                     agent, card_data, agent_repo, conformance_errors=strict_errors, classify=True,
                 )
             except NOT_SENT as deferred:
-                # Nothing was written; the changed card is classified on a later cycle.
-                bound_logger.info("card_review_deferred", reason=type(deferred).__name__)
+                # Nothing was written; the changed card is classified on a later
+                # cycle. The cycle logs one count per reason instead of a line each.
+                bound_logger.debug("card_review_deferred", reason=type(deferred).__name__)
+                deferral = type(deferred).__name__
             except Exception as refresh_err:
                 bound_logger.warning("metadata_refresh_failed", error=str(refresh_err))
 
@@ -465,6 +483,7 @@ async def check_agent_health(
                     )
                 except Exception as note_err:
                     bound_logger.warning("system_notes_refresh_failed", error=str(note_err))
+            return deferral
 
     except asyncio.TimeoutError:
         response_time_ms = int((time.time() - start_time) * 1000)
@@ -649,35 +668,26 @@ async def health_check_cycle():
             skipped_invalid=len(invalid_agent_ids),
         )
 
-        # Create shared session for all requests
-        async with aiohttp.ClientSession() as session:
-            # Check all agents concurrently (with some rate limiting)
-            batch = []
-            for agent in check_agents:
-                task = check_agent_health(
-                    agent,
-                    session=session,
-                    health_repo=health_repo,
-                    agent_repo=agent_repo,
-                )
-                batch.append(task)
-
-                # Process in batches of 50 to avoid overwhelming
-                if len(batch) >= 50:
-                    results = await asyncio.gather(*batch, return_exceptions=True)
-                    for result in results:
-                        if isinstance(result, Exception):
-                            logger.error("health_check_task_error", error=str(result))
-                    batch = []
-                    # Small delay between batches
+        deferred: Counter[str] = Counter()
+        async with health_check_session() as session:
+            # Batches of 50, a second apart, so a cycle never floods the network or the DB pool.
+            for start in range(0, len(check_agents), 50):
+                if start:
                     await asyncio.sleep(1)
-
-            # Process remaining tasks
-            if batch:
-                results = await asyncio.gather(*batch, return_exceptions=True)
+                results = await asyncio.gather(
+                    *(
+                        check_agent_health(agent, session=session, health_repo=health_repo, agent_repo=agent_repo)
+                        for agent in check_agents[start:start + 50]
+                    ),
+                    return_exceptions=True,
+                )
                 for result in results:
                     if isinstance(result, Exception):
                         logger.error("health_check_task_error", error=str(result))
+                    elif isinstance(result, str):
+                        deferred[result] += 1
+        if deferred:
+            logger.info("card_reviews_deferred", **deferred)
 
         # Task probes: real A2A message/send via the SDK, persisted as a
         # structured category. DB-driven (re-probe agents whose last probe is
