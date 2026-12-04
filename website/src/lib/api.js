@@ -1,4 +1,4 @@
-const API_BASE_URL = import.meta.env.PUBLIC_API_URL || 'https://a2aregistry.org/api';
+const API_BASE_URL = import.meta.env?.PUBLIC_API_URL || 'https://a2aregistry.org/api';
 
 class ApiError extends Error {
   constructor(message, status, data) {
@@ -34,7 +34,7 @@ async function fetchAPI(endpoint, options = {}) {
 
 export const api = {
   // Get all agents with optional filtering
-  async getAgents({ skill, capability, author, search, conformance, healthy, task_verified, limit = 50, offset = 0 } = {}) {
+  async getAgents({ skill, capability, author, search, conformance, healthy, task_verified, limit = 50, offset = 0 } = {}, { signal } = {}) {
     const params = new URLSearchParams();
     if (skill) params.append('skill', skill);
     if (capability) params.append('capability', capability);
@@ -46,7 +46,7 @@ export const api = {
     params.append('limit', limit);
     params.append('offset', offset);
 
-    return fetchAPI(`/agents?${params}`);
+    return fetchAPI(`/agents?${params}`, { signal });
   },
 
   // Get single agent by ID
@@ -70,8 +70,8 @@ export const api = {
   },
 
   // Categories are defined once in the backend (app/categories.py) and served here.
-  async getCategories() {
-    return fetchAPI('/categories');
+  async getCategories({ signal } = {}) {
+    return fetchAPI('/categories', { signal });
   },
 
   // Register a new agent (full payload)
