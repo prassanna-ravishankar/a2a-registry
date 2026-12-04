@@ -972,6 +972,10 @@ def _extract_text(result) -> str:
     return "No response"
 
 
+# One budget for card fetch and SDK consumption, below the 100s gateway timeout.
+CHAT_DEADLINE_SECONDS = 60.0
+
+
 @router.post("/agents/{agent_id}/chat")
 async def chat_with_agent(agent_id: UUID, body: ChatRequest, request: Request):
     """Proxy a chat message to an agent via the a2a-sdk."""
@@ -995,59 +999,61 @@ async def chat_with_agent(agent_id: UUID, body: ChatRequest, request: Request):
     health_repo = HealthCheckRepository(db)
     start = time.monotonic()
     try:
-        # Build the client from the agent's *card*, not the wellKnownURI host.
-        # Many agents publish their card on a public domain but run the actual
-        # A2A handler elsewhere (Cloudflare Workers, etc.); the card's `url`
-        # (mapped by parse_agent_card into supportedInterfaces[0].url) is the
-        # real endpoint. Deriving the base from the wellKnownURI host instead
-        # sent JSON-RPC POSTs to the wrong host and 502'd (#135).
-        #
-        # The card is refetched from the agent's stored, already-validated
-        # wellKnownURI — never from request-controlled input.
-        card_dict, card_error = await fetch_agent_card(str(agent.wellKnownURI))
-        if card_error or card_dict is None:
-            elapsed_ms = int((time.monotonic() - start) * 1000)
-            detail = f"Could not load agent card: {card_error or 'no data'}"
-            await health_repo.create(agent_id, 502, elapsed_ms, False, detail, source='chat')
-            raise HTTPException(status_code=502, detail=detail)
-
-        async with guarded_httpx_client(timeout=30.0) as http_client:
-            factory = ClientFactory(
-                ClientConfig(
-                    httpx_client=http_client, streaming=False, supported_protocol_bindings=SUPPORTED_BINDINGS,
-                ),
-            )
-            client = factory.create(parse_agent_card(card_dict))
-
-            # SSRF guard on the ACTUAL send target. The stored agent.url was
-            # checked above, but #135 refetches the card at chat time, so the
-            # transport may target a different (freshly parsed) url. Re-check it
-            # so a card that rotated to a private/internal address (127.0.0.1,
-            # the GCP metadata host, etc.) can't be used to pivot.
+        async with asyncio.timeout(CHAT_DEADLINE_SECONDS):
+            # Build the client from the agent's *card*, not the wellKnownURI host.
+            # Many agents publish their card on a public domain but run the actual
+            # A2A handler elsewhere (Cloudflare Workers, etc.); the card's `url`
+            # (mapped by parse_agent_card into supportedInterfaces[0].url) is the
+            # real endpoint. Deriving the base from the wellKnownURI host instead
+            # sent JSON-RPC POSTs to the wrong host and 502'd (#135).
             #
-            # Fail closed: if we can't read the actual target (None), reject
-            # rather than send — a future SDK that hides the transport url must
-            # not silently bypass this guard.
-            target_url = _client_target_url(client)
-            if target_url is None or _is_private_url(target_url):
+            # The card is refetched from the agent's stored, already-validated
+            # wellKnownURI — never from request-controlled input.
+            card_dict, card_error = await fetch_agent_card(str(agent.wellKnownURI))
+            if card_error or card_dict is None:
                 elapsed_ms = int((time.monotonic() - start) * 1000)
-                await health_repo.create(
-                    agent_id, 400, elapsed_ms, False,
-                    "Agent endpoint is not publicly reachable", source='chat',
-                )
-                raise HTTPException(status_code=400, detail="Agent endpoint is not publicly reachable")
+                detail = f"Could not load agent card: {card_error or 'no data'}"
+                await health_repo.create(agent_id, 502, elapsed_ms, False, detail, source='chat')
+                raise HTTPException(status_code=502, detail=detail)
 
-            send_request = SendMessageRequest(message=message)
-            response_text = ""
-            async for event in client.send_message(send_request):
-                if event.HasField("task"):
-                    response_text = _extract_text(event.task)
-                elif event.HasField("message"):
-                    response_text = _extract_text(event.message)
-            # Real text from the agent, not a bare task state or nothing at all.
-            answered = bool(response_text) and not response_text.startswith("Task TASK_STATE_")
-            response_text = response_text or "No response"
-    except httpx.TimeoutException:
+            async with guarded_httpx_client(timeout=30.0) as http_client:
+                factory = ClientFactory(
+                    ClientConfig(
+                        httpx_client=http_client, streaming=False, supported_protocol_bindings=SUPPORTED_BINDINGS,
+                    ),
+                )
+                client = factory.create(parse_agent_card(card_dict))
+
+                # SSRF guard on the ACTUAL send target. The stored agent.url was
+                # checked above, but #135 refetches the card at chat time, so the
+                # transport may target a different (freshly parsed) url. Re-check it
+                # so a card that rotated to a private/internal address (127.0.0.1,
+                # the GCP metadata host, etc.) can't be used to pivot.
+                #
+                # Fail closed: if we can't read the actual target (None), reject
+                # rather than send — a future SDK that hides the transport url must
+                # not silently bypass this guard.
+                target_url = _client_target_url(client)
+                if target_url is None or _is_private_url(target_url):
+                    elapsed_ms = int((time.monotonic() - start) * 1000)
+                    await health_repo.create(
+                        agent_id, 400, elapsed_ms, False,
+                        "Agent endpoint is not publicly reachable", source='chat',
+                    )
+                    raise HTTPException(status_code=400, detail="Agent endpoint is not publicly reachable")
+
+                send_request = SendMessageRequest(message=message)
+                response_text = ""
+                async with contextlib.aclosing(client.send_message(send_request)) as events:
+                    async for event in events:
+                        if event.HasField("task"):
+                            response_text = _extract_text(event.task)
+                        elif event.HasField("message"):
+                            response_text = _extract_text(event.message)
+                # Real text from the agent, not a bare task state or nothing at all.
+                answered = bool(response_text) and not response_text.startswith("Task TASK_STATE_")
+                response_text = response_text or "No response"
+    except (TimeoutError, httpx.TimeoutException):
         elapsed_ms = int((time.monotonic() - start) * 1000)
         await health_repo.create(agent_id, 504, elapsed_ms, False, "Agent request timed out", source='chat')
         raise HTTPException(status_code=504, detail="Agent request timed out")

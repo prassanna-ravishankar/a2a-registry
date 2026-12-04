@@ -118,6 +118,8 @@ Base URL: `https://a2aregistry.org/api`
 | `/agents/{id}/chat` | POST | Proxy a chat message to an agent |
 | `/stats` | GET | Registry statistics |
 
+Chat uses one 60-second deadline for the live card fetch and SDK response consumption, in addition to per-operation HTTP timeouts. Expiry returns `504` with `Agent request timed out`, records a failed chat health check, and closes the response iterator and HTTP client. Partial replies do not count as chat success; the proxy does not retry the message.
+
 ### Query Parameters (GET /agents)
 
 | Parameter | Description |
