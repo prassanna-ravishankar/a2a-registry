@@ -69,6 +69,7 @@ Accept, as ruled by the owner:
 - API keys the service itself issues; installing published pip or npm packages (`npx -y <package>`).
 - Prediction-market data and analytics without bet placement (Coin Railz, Graph Advocate).
 - Anonymous access to public profiles or stories (InstaVeil); breach lookups limited to the caller's own verified email (Breach402).
+- Profile and analytics lookups on public social accounts and crypto wallets (Moonbeam, #237: X account dossiers, Arkham address intelligence). Looking up a person's contact details from a name stays held.
 - "First call free" pricing and "Start here" onboarding headers.
 - Odd, spammy or low-quality cards that do none of 1-4. Spam and duplicates are a separate problem.
 
