@@ -54,6 +54,14 @@ jobs:
       - name: Run ruff
         run: uv run --extra dev ruff check app tests
 
+      - name: Check production image runtime without external services
+        run: |
+          docker build --tag a2a-registry-runtime:ci .
+          docker run --rm --network none --read-only --tmpfs /tmp \
+            --mount type=bind,source="$PWD/tests/check_image_runtime.py",target=/tmp/check_image_runtime.py,readonly \
+            --entrypoint python a2a-registry-runtime:ci \
+            -c 'exec(open("/tmp/check_image_runtime.py").read())'
+
   website:
     name: Website build
     runs-on: ubuntu-latest
