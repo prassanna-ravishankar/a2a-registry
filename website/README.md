@@ -16,6 +16,10 @@ npm run dev
 npm run build
 ```
 
+## Live registry refresh
+
+The public register keeps its last available observations while refreshing. Each browser refresh has one 15-second budget across all agent pages and response bodies; leaving the page aborts the attempt. A failed or timed-out walk keeps the previous rows and offers **Retry refresh**, without resetting filters. Categories refresh independently and keep their previous labels if unavailable. There is no automatic retry. Offset pagination remains a completed API walk, not a transactional catalog snapshot; existing ordering and duplicate handling are unchanged.
+
 ## How It Works
 
 1. **Data Source**: Reads from `/registry.json` (generated from agent files)
