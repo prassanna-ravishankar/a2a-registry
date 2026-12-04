@@ -1,7 +1,9 @@
 """Tests for registration, update, delete, flagging, health, notes, and SSRF protection."""
 
+import asyncio
 import json
 from datetime import datetime
+from itertools import count
 from unittest.mock import AsyncMock, patch
 from uuid import UUID
 
@@ -1549,3 +1551,63 @@ def test_snapshot_is_refused_when_no_admin_key_is_configured(client):
 
 def test_the_public_snapshot_path_is_gone(client):
     assert client.get("/api/snapshot").status_code == 404
+
+
+@pytest.mark.parametrize("phase", ["card", "drip", "stall", "shared", "endless"])
+def test_chat_has_one_card_and_sdk_deadline(client, phase):
+    """Frequent events cannot reset the budget; partial text is not success."""
+    from contextlib import asynccontextmanager
+    from unittest.mock import MagicMock
+
+    card = {**MOCK_AGENT_CARD, "url": "https://agent.example.com/a2a"}
+    closed = []
+
+    async def fetch(_url):
+        await asyncio.sleep(0.12 if phase == "card" else 0.03 if phase == "shared" else 0)
+        return card, None
+
+    async def events():
+        try:
+            for _ in count() if phase == "endless" else range(3 if phase == "shared" else 12):
+                await asyncio.sleep(0.12 if phase == "stall" else 0.01)
+                event = MagicMock()
+                event.HasField = lambda name: name == "message"
+                yield event
+        finally:
+            closed.append("iterator")
+
+    @asynccontextmanager
+    async def http_client(**kwargs):
+        try:
+            # Safety net makes the endless regression fail promptly if the
+            # production deadline is removed, rather than hanging the suite.
+            async with asyncio.timeout(0.5):
+                yield MagicMock()
+        finally:
+            closed.append("http")
+
+    sdk = MagicMock()
+    sdk._transport.url = "https://agent.example.com/a2a"
+    sdk.send_message.side_effect = lambda _: events()
+    with patch("app.main.CHAT_DEADLINE_SECONDS", 0.05, create=True), \
+         patch("app.main.AgentRepository") as agents, \
+         patch("app.main.HealthCheckRepository") as health, \
+         patch("app.main.fetch_agent_card", side_effect=fetch), \
+         patch("app.main.guarded_httpx_client", side_effect=http_client), \
+         patch("app.main._extract_text", return_value="partial answer"), \
+         patch("app.main.ClientFactory") as factory:
+        agents.return_value.get_by_id = AsyncMock(return_value=_make_agent_public())
+        agents.return_value.record_chat_success = AsyncMock()
+        health.return_value.create = AsyncMock()
+        factory.return_value.create.return_value = sdk
+        response = client.post(f"/agents/{MOCK_UUID}/chat", json={"message": "hi"})
+    assert response.status_code == 504, response.text
+    assert response.json() == {"detail": "Agent request timed out"}
+    health.return_value.create.assert_awaited_once()
+    args = health.return_value.create.await_args
+    assert args.args[1] == 504 and args.args[3] is False
+    assert args.args[2] < 300
+    assert args.kwargs == {"source": "chat"}
+    agents.return_value.record_chat_success.assert_not_awaited()
+    assert sdk.send_message.call_count == (0 if phase == "card" else 1)
+    assert closed == ([] if phase == "card" else ["iterator", "http"])
