@@ -389,7 +389,8 @@ class AgentRepository:
                     WHEN hm.uptime_percentage < 80 THEN 1
                     ELSE 0
                 END ASC,
-                a.created_at DESC
+                a.created_at DESC,
+                a.id ASC
             LIMIT ${param_idx} OFFSET ${param_idx + 1}
         """
 
