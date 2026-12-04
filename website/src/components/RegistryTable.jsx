@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { api } from '@/lib/api';
-import { rowAgent, lastSweep } from '@/lib/registryView';
+import { rowAgent, lastSweep, matchesRegistryFilters } from '@/lib/registryView';
 import AgentRow from './AgentRow';
 const EMPTY = { q: '', category: '', tag: '', conformance: '', healthy: '' };
 function readFilters() { if (typeof window === 'undefined') return EMPTY; const p = new URLSearchParams(location.search); return Object.fromEntries(Object.keys(EMPTY).map((key) => [key, p.get(key) || ''])); }
@@ -34,7 +34,7 @@ export default function RegistryTable({ initialAgents, initialCategories = [] })
     return () => { active = false; };
   }, []);
   const categoryLabels = useMemo(() => Object.fromEntries(categories.map((c) => [c.slug, c.label])), [categories]);
-  const agents = useMemo(() => { const q = filters.q.toLowerCase(); return records.filter((agent) => { const searchable = [agent.name, agent.description, agent.author].join(' ').toLowerCase(); const tagged = !filters.tag || (agent.tags || []).includes(filters.tag); const conformant = !filters.conformance || (filters.conformance === 'standard' ? agent.conformance === true : agent.conformance !== true); const healthy = filters.healthy === '' || String(agent.is_healthy) === filters.healthy; const categorised = !filters.category || agent.category === filters.category || agent.category_secondary === filters.category; return (!q || searchable.includes(q)) && categorised && tagged && conformant && healthy; }); }, [filters, records]);
+  const agents = useMemo(() => records.filter((agent) => matchesRegistryFilters(agent, filters)), [filters, records]);
   function update(key, value) { const next = { ...filters, [key]: value }; setFilters(next); const p = new URLSearchParams(); Object.entries(next).forEach(([name, entry]) => entry && p.set(name, entry)); history.replaceState({}, '', `${location.pathname}${p.size ? `?${p}` : ''}`); }
   return <section className="registry-browser">
     <form className="registry-filters" onSubmit={(event) => event.preventDefault()}>
