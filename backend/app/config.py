@@ -58,6 +58,11 @@ class Settings(BaseSettings):
     # Admin
     admin_api_key: str = ""
 
+    # Shared secret a Cloudflare Transform Rule sends as X-Origin-Auth (#214).
+    # When set, CF-Connecting-IP is trusted only on requests that carry it.
+    # Unset keeps the older rule: trust it from any Cloudflare edge.
+    origin_auth_secret: str = ""
+
     # Jev (TypeSafe) Agent Card classifier. Pin the model: the threshold was
     # tuned against this version. A missing key fails closed.
     jev_api_key: str = ""
