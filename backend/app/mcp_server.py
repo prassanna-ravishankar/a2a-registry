@@ -8,6 +8,7 @@ from fastmcp import FastMCP
 from .card_classifier import PUBLIC_REVIEW_SQL
 from .categories import CATEGORIES, CATEGORY_SLUGS
 from .database import db
+from .models import AgentSort
 from .repositories import AgentRepository, StatsRepository
 
 UNTRUSTED_CONTENT_NOTICE = (
@@ -154,6 +155,7 @@ async def list_agents(
     category: Optional[str] = None,
     limit: int = 20,
     offset: int = 0,
+    sort: AgentSort = "ranked",
 ) -> dict:
     """
     List agents with optional filters.
@@ -167,6 +169,8 @@ async def list_agents(
         category: Category slug from list_categories (matches primary or secondary)
         limit: Max results (default 20)
         offset: Pagination offset
+        sort: "ranked" (verified, reliable agents first; can shift between pages)
+            or "created" (oldest first, stable: use it to page through everything)
     """
     if conformance not in (None, "standard", "non-standard"):
         conformance = None
@@ -184,12 +188,14 @@ async def list_agents(
         category=category,
         limit=effective_limit,
         offset=effective_offset,
+        sort=sort,
     )
     return {
         "agents": [_format_agent(a) for a in agents],
         "total": total,
         "limit": effective_limit,
         "offset": effective_offset,
+        "sort": sort,
     }
 
 

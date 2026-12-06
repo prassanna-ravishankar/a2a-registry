@@ -34,7 +34,7 @@ async function fetchAPI(endpoint, options = {}) {
 
 export const api = {
   // Get all agents with optional filtering
-  async getAgents({ skill, capability, author, search, conformance, healthy, task_verified, limit = 50, offset = 0 } = {}, { signal } = {}) {
+  async getAgents({ skill, capability, author, search, conformance, healthy, task_verified, limit = 50, offset = 0, sort } = {}, { signal } = {}) {
     const params = new URLSearchParams();
     if (skill) params.append('skill', skill);
     if (capability) params.append('capability', capability);
@@ -45,6 +45,7 @@ export const api = {
     if (task_verified !== undefined) params.append('task_verified', task_verified);
     params.append('limit', limit);
     params.append('offset', offset);
+    if (sort) params.append('sort', sort);
 
     return fetchAPI(`/agents?${params}`, { signal });
   },

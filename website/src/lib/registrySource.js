@@ -8,6 +8,8 @@
 // fetchJson(path, { allowMissing, headers }) returns parsed JSON, or null for a 404
 // when allowMissing is set, and throws on anything else.
 
+import { rankAgents } from './registryView.js';
+
 export function createRegistrySource(fetchJson, { adminKey, warn = console.warn } = {}) {
   let snapshotPromise;
   let registryPromise;
@@ -40,7 +42,9 @@ export function createRegistrySource(fetchJson, { adminKey, warn = console.warn 
     const pageSize = 100;
     let total = 0;
     for (let offset = 0; offset < 10000; offset += pageSize) {
-      const data = await fetchJson(`/agents?limit=${pageSize}&offset=${offset}`);
+      // sort=created pages by keys that never change, so the walk cannot repeat or skip
+      // an agent whose rank moves mid-walk; the site ranks the complete set itself.
+      const data = await fetchJson(`/agents?limit=${pageSize}&offset=${offset}&sort=created`);
       const batch = data.agents || [];
       agents.push(...batch);
       total = data.total ?? agents.length;
@@ -55,7 +59,7 @@ export function createRegistrySource(fetchJson, { adminKey, warn = console.warn 
         const data = await snapshot();
         const { agents, total } = data ?? (await listAgentsPaged());
         // The edge may serve a snapshot up to a minute old; say when its data was read.
-        return { agents, total, generated_at: data?.generated_at ?? new Date().toISOString() };
+        return { agents: rankAgents(agents), total, generated_at: data?.generated_at ?? new Date().toISOString() };
       })();
       return registryPromise;
     },

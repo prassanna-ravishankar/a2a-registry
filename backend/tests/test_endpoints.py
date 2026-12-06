@@ -718,6 +718,19 @@ def test_list_agents_conformance_filter(client):
         assert instance.list_agents.call_args[1]["conformance"] is None
 
 
+def test_list_agents_sort_defaults_to_ranked_and_is_echoed(client):
+    """A walker can carry the order it asked for; unknown orders are refused."""
+    with patch("app.main.AgentRepository") as mock_repo:
+        instance = mock_repo.return_value
+        instance.list_agents = AsyncMock(return_value=([_make_agent_public()], 1))
+
+        assert client.get("/agents").json()["sort"] == "ranked"
+        assert instance.list_agents.call_args[1]["sort"] == "ranked"
+        assert client.get("/agents?sort=created&offset=100").json()["sort"] == "created"
+        assert instance.list_agents.call_args[1]["sort"] == "created"
+        assert client.get("/agents?sort=newest").status_code == 422
+
+
 # ============================================================================
 # Health Endpoints
 # ============================================================================

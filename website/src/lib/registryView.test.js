@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { matchesRegistryFilters, rowAgent } from './registryView.js';
+import { matchesRegistryFilters, rankAgents, rowAgent } from './registryView.js';
 const card = { id: 'fixture', name: 'Calendar helper', author: 'Independent author', description: `${'x'.repeat(300)} Invoice reconciliation`, provider: { organization: 'Acme Automation' }, url: 'https://fixture.invalid/a2a', wellKnownURI: 'https://cards.invalid/card.json', skills: [{ name: 'Bookkeeping', description: 'Match receipts', tags: ['ledger'] }], capabilities: { streaming: true, pushNotifications: false }, category: 'productivity', category_secondary: 'finance', conformance: true, is_healthy: true };
 const matches = (row, q, rest = {}) => matchesRegistryFilters(row, { q, ...rest });
 for (const query of ['Calendar', 'independent author', 'invoice reconciliation', 'Acme Automation', 'Bookkeeping', 'Match receipts', 'ledger', 'streaming', 'fixture.invalid', 'cards.invalid']) {
@@ -31,4 +31,19 @@ test('static JSON serialization and live mapping agree; rendered excerpt remains
   assert.equal(saved.description, card.description.slice(0, 300));
   assert.equal('skills' in saved, false);
   assert.equal('capabilities' in saved, false);
+});
+test('rankAgents matches the API ranking: verified note, uptime band, newest, then id', () => {
+  const at = (day) => `2026-01-${String(day).padStart(2, '0')}T00:00:00Z`;
+  const agents = [
+    { id: 'old-healthy', uptime_percentage: 100, created_at: at(1) },
+    { id: 'new-flaky', uptime_percentage: 60, created_at: at(9) },
+    { id: 'b-tie', uptime_percentage: 90, created_at: at(5) },
+    { id: 'unchecked', uptime_percentage: null, created_at: at(8) },
+    { id: 'verified-down', uptime_percentage: 0, created_at: at(2), maintainer_notes: 'Verified working at registration.' },
+    { id: 'a-tie', uptime_percentage: 80, created_at: at(5) },
+    { id: 'new-down', uptime_percentage: 49.9, created_at: at(7) },
+  ];
+  assert.deepEqual(rankAgents(agents).map((agent) => agent.id),
+    ['verified-down', 'a-tie', 'b-tie', 'old-healthy', 'new-flaky', 'unchecked', 'new-down']);
+  assert.equal(agents[0].id, 'old-healthy', 'input is not reordered in place');
 });
