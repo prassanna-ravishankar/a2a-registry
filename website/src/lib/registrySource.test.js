@@ -53,7 +53,7 @@ test('with the admin key the build reads everything from one /admin/snapshot req
 test('a backend without /admin/snapshot falls back to the per-resource endpoints', async () => {
   const warnings = [];
   const api = fakeApi({
-    '/agents?limit=100&offset=0': { agents: AGENTS, total: 2 },
+    '/agents?limit=100&offset=0&sort=created': { agents: AGENTS, total: 2 },
     '/agents/a1/uptime?period_days=30': UPTIME_A1,
     '/stats': STATS,
     '/categories': CATEGORIES,
@@ -65,7 +65,7 @@ test('a backend without /admin/snapshot falls back to the per-resource endpoints
 
   assert.equal(api.requests[0], '/admin/snapshot');
   assert.deepEqual(new Set(api.requests), new Set([
-    '/admin/snapshot', '/agents?limit=100&offset=0', '/agents/a1/uptime?period_days=30', '/agents/a2/uptime?period_days=30', '/categories', '/stats',
+    '/admin/snapshot', '/agents?limit=100&offset=0&sort=created', '/agents/a1/uptime?period_days=30', '/agents/a2/uptime?period_days=30', '/categories', '/stats',
   ]));
   assert.equal(warnings.length, 1);
   assert.deepEqual(registry.agents, AGENTS);
@@ -85,7 +85,7 @@ test('a failing /admin/snapshot fails the build instead of falling back', async 
 });
 
 const PER_RESOURCE = {
-  '/agents?limit=100&offset=0': { agents: AGENTS, total: 2 },
+  '/agents?limit=100&offset=0&sort=created': { agents: AGENTS, total: 2 },
   '/agents/a1/uptime?period_days=30': UPTIME_A1,
   '/stats': STATS,
   '/categories': CATEGORIES,

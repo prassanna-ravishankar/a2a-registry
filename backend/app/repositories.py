@@ -12,12 +12,26 @@ from .models import (
     AgentFlagInDB,
     AgentInDB,
     AgentPublic,
+    AgentSort,
     HealthCheck,
     HealthStatus,
     RegistryStats,
     TaskConformance,
     UptimeMetrics,
 )
+
+AGENT_ORDER: dict[AgentSort, str] = {
+    "ranked": """
+        CASE WHEN a.maintainer_notes LIKE 'Verified working%' THEN 0 ELSE 1 END ASC,
+        CASE
+            WHEN hm.uptime_percentage < 50 THEN 2
+            WHEN hm.uptime_percentage < 80 THEN 1
+            ELSE 0
+        END ASC,
+        a.created_at DESC,
+        a.id ASC""",
+    "created": "a.created_at ASC, a.id ASC",
+}
 
 
 class AgentRepository:
@@ -278,8 +292,9 @@ class AgentRepository:
         category: Optional[str] = None,
         limit: int = 50,
         offset: int = 0,
+        sort: AgentSort = "ranked",
     ) -> tuple[list[AgentPublic], int]:
-        """List agents with filtering and pagination"""
+        """List agents with filtering and pagination (see AgentSort for the orders)"""
 
         # Build WHERE clauses
         where_clauses = ["a.hidden = false", PUBLIC_REVIEW_SQL]
@@ -382,15 +397,7 @@ class AgentRepository:
                   AND hc.checked_at > NOW() - INTERVAL '24 hours'
             ) hm ON true
             WHERE {where_clause}
-            ORDER BY
-                CASE WHEN a.maintainer_notes LIKE 'Verified working%%' THEN 0 ELSE 1 END ASC,
-                CASE
-                    WHEN hm.uptime_percentage < 50 THEN 2
-                    WHEN hm.uptime_percentage < 80 THEN 1
-                    ELSE 0
-                END ASC,
-                a.created_at DESC,
-                a.id ASC
+            ORDER BY {AGENT_ORDER[sort]}
             LIMIT ${param_idx} OFFSET ${param_idx + 1}
         """
 

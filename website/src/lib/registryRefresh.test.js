@@ -166,3 +166,15 @@ test('a deadline already reached before the first GET settles without leaking re
   assert.equal(clock.pending(), 0);
   run.cancel();
 });
+test('the walk asks for the stable created order and commits the ranked set', async () => {
+  const pageOne = fullPage().map((agent, i) => ({ ...agent, uptime_percentage: 100, created_at: new Date(Date.UTC(2026, 0, 1, 0, i)).toISOString() }));
+  const verified = { id: 'late', uptime_percentage: 0, created_at: '2026-02-01T00:00:00Z', maintainer_notes: 'Verified working at registration.' };
+  const run = attempt({ agents: async ({ offset }) => (offset === 0 ? { agents: pageOne, total: 101 } : { agents: [verified], total: 101 }) });
+  await flush();
+  assert.deepEqual(run.requests.map(({ offset, sort }) => [offset, sort]), [[0, 'created'], [100, 'created']]);
+  const [rows] = run.commits;
+  assert.equal(rows.length, 101);
+  assert.deepEqual(rows.slice(0, 3).map((row) => row.id), ['late', 'a99', 'a98']);
+  assert.equal(rows.every((row) => row.mapped), true);
+  run.cancel();
+});

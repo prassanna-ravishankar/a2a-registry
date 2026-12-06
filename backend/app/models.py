@@ -2,7 +2,7 @@
 
 from datetime import datetime
 from enum import Enum
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 from uuid import UUID
 
 from pydantic import BaseModel, Field, HttpUrl
@@ -242,9 +242,17 @@ class RegistrySnapshot(BaseModel):
     categories: list[CategoryInfo]
 
 
+# "ranked" puts verified, reliable agents first, but its keys (maintainer note,
+# 24h uptime) change between requests, so an offset walk can repeat or skip rows.
+# "created" orders by keys that never change and appends new agents at the end:
+# use it to walk every page.
+AgentSort = Literal["ranked", "created"]
+
+
 class PaginatedAgents(BaseModel):
     """Paginated list of agents"""
     agents: list[AgentPublic]
     total: int
     limit: int
     offset: int
+    sort: AgentSort = "ranked"

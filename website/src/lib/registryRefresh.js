@@ -1,3 +1,5 @@
+import { rankAgents } from './registryView.js';
+
 export const REGISTRY_REFRESH_BUDGET_MS = 15_000;
 
 // One public GET refresh attempt. The agents walk publishes once; categories
@@ -40,16 +42,16 @@ export function startRegistryRefresh({
   const agents = (async () => {
     const all = [];
     for (let offset = 0; ; offset += 100) {
-      const page = await request(() => api.getAgents({ limit: 100, offset }, { signal }));
-      check();
-      all.push(...page.agents.map(mapAgent));
-      // Preserve the API's existing walk/dedup semantics. Offset pages are
+      // sort=created: a stable walk, ranked once below. Offset pages are still
       // observations, not a transactional catalog snapshot.
+      const page = await request(() => api.getAgents({ limit: 100, offset, sort: 'created' }, { signal }));
+      check();
+      all.push(...page.agents);
       if (page.agents.length < 100 || all.length >= page.total) break;
     }
     const unique = [...new Map(all.map((agent) => [agent.id, agent])).values()];
     check();
-    return unique;
+    return rankAgents(unique).map(mapAgent);
   })().then((rows) => {
     if (!active) return;
     try { check(); } catch (error) { onFailure(error); return; }

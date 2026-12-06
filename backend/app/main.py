@@ -37,6 +37,7 @@ from .models import (
     AgentFlag,
     AgentPublic,
     AgentRegister,
+    AgentSort,
     CategoryInfo,
     HealthStatus,
     PaginatedAgents,
@@ -536,6 +537,7 @@ async def list_agents(
     category: Optional[str] = None,
     limit: int = 50,
     offset: int = 0,
+    sort: AgentSort = "ranked",
 ):
     """
     List agents with optional filtering and pagination.
@@ -551,6 +553,9 @@ async def list_agents(
     - category: category slug from GET /categories (matches primary or secondary)
     - limit: Max results to return (default: 50, max: 100)
     - offset: Pagination offset (default: 0)
+    - sort: "ranked" (default) lists verified, reliable agents first. Its order
+      follows live notes and uptime, so it is not stable across pages. To walk
+      every page, pass sort=created: oldest first by keys that never change.
     """
     # Validate limit
     if limit > 100:
@@ -575,6 +580,7 @@ async def list_agents(
         category=category,
         limit=limit,
         offset=offset,
+        sort=sort,
     )
 
     return PaginatedAgents(
@@ -582,6 +588,7 @@ async def list_agents(
         total=total,
         limit=limit,
         offset=offset,
+        sort=sort,
     )
 
 
