@@ -5,6 +5,7 @@ worker and restarts. Each limit is a fixed window; a request that would take
 any counter past its limit is refused with the seconds until that window ends.
 """
 
+import hmac
 import ipaddress
 import math
 import time
@@ -138,6 +139,14 @@ def _within(ip, networks) -> bool:
     return ip is not None and any(ip in network for network in networks)
 
 
+def _from_our_zone(request: Request) -> bool:
+    secret = settings.origin_auth_secret
+    if not secret:
+        return True
+    sent = request.headers.get("x-origin-auth", "")
+    return hmac.compare_digest(sent.encode(), secret.encode())
+
+
 def client_key(request: Request) -> str:
     """The address a limit is keyed on, which a client cannot choose.
 
@@ -146,13 +155,17 @@ def client_key(request: Request) -> str:
     whose CF-Connecting-IP is then the client; otherwise it is the client, who
     reached the gateway directly. Everything earlier in the header is the
     client's to forge and is ignored. IPv6 clients are keyed by /64.
+
+    Any Cloudflare account can reach the gateway from a Cloudflare address, so
+    with ORIGIN_AUTH_SECRET set CF-Connecting-IP is believed only when our own
+    zone's X-Origin-Auth header matches it; otherwise the edge address is the key.
     """
     peer = request.client.host if request.client else ""
     ip = _ip(peer)
     if _within(ip, GOOGLE_FRONTENDS):
         hops = request.headers.get("x-forwarded-for", "").split(",")
         edge = _ip(hops[-2]) if len(hops) >= 2 else None
-        if _within(edge, CLOUDFLARE):
+        if _within(edge, CLOUDFLARE) and _from_our_zone(request):
             ip = _ip(request.headers.get("cf-connecting-ip", "")) or edge
         elif edge is not None:
             ip = edge

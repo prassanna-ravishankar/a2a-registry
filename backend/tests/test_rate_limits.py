@@ -105,6 +105,29 @@ def test_client_key_trusts_only_hops_the_infrastructure_appended(peer, headers, 
     assert client_key(_request(peer, headers)) == expected
 
 
+@pytest.mark.parametrize(
+    ("origin_auth", "expected"),
+    [("zone-secret", "198.51.100.7"), (None, CLOUDFLARE_EDGE), ("wrong", CLOUDFLARE_EDGE), ("", CLOUDFLARE_EDGE),
+     ("zone-secretX", CLOUDFLARE_EDGE), ("zone-secré", CLOUDFLARE_EDGE)],
+    ids=["matching-secret", "missing-header", "wrong-secret", "empty-header", "longer-secret", "non-ascii-header"],
+)
+def test_with_an_origin_secret_cf_connecting_ip_needs_our_zone_header(monkeypatch, origin_auth, expected):
+    # Another Cloudflare account reaches the gateway from a Cloudflare edge too,
+    # and can forge CF-Connecting-IP; only our zone's Transform Rule adds the secret.
+    monkeypatch.setattr(rate_limits.settings, "origin_auth_secret", "zone-secret")
+    headers = _via_cloudflare("198.51.100.7")
+    if origin_auth is not None:
+        headers["x-origin-auth"] = origin_auth
+    assert client_key(_request(GOOGLE_FRONTEND, headers)) == expected
+
+
+def test_without_an_origin_secret_any_cloudflare_edge_is_trusted_as_before(monkeypatch):
+    monkeypatch.setattr(rate_limits.settings, "origin_auth_secret", "")
+    headers = {**_via_cloudflare("198.51.100.7"), "x-origin-auth": "anything"}
+    assert client_key(_request(GOOGLE_FRONTEND, headers)) == "198.51.100.7"
+    assert client_key(_request(GOOGLE_FRONTEND, _via_cloudflare("198.51.100.7"))) == "198.51.100.7"
+
+
 # --- counting -------------------------------------------------------------
 
 

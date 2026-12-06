@@ -72,6 +72,12 @@ spec:
               name: {{ .Values.secrets.name }}
               key: JEV_API_KEY
               optional: true
+        - name: ORIGIN_AUTH_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: {{ .Values.secrets.name }}
+              key: ORIGIN_AUTH_SECRET
+              optional: true
         envFrom:
         - configMapRef:
             name: a2aregistry-config
