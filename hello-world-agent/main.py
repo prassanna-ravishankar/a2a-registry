@@ -21,7 +21,9 @@ AGENT_CARD = AgentCard(
     name='Hello World Agent',
     description="A simple A2A agent that responds with 'Hello World' to any request",
     version='1.0.0',
-    supported_interfaces=[AgentInterface(url=AGENT_URL)],
+    # Without a binding the SDK cannot select a transport (NO_TRANSPORTS), so
+    # every probe and chat failed. JSON-RPC at '/' is the route served below.
+    supported_interfaces=[AgentInterface(url=AGENT_URL, protocol_binding='JSONRPC', protocol_version='1.0')],
     capabilities=AgentCapabilities(streaming=False, push_notifications=False),
     default_input_modes=['text/plain', 'application/json'],
     default_output_modes=['text/plain', 'application/json'],

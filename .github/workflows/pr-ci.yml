@@ -5,6 +5,7 @@ on:
     paths:
       - 'backend/**'
       - 'website/**'
+      - 'hello-world-agent/**'
       - '.github/workflows/**'
 
 permissions:
@@ -61,6 +62,19 @@ jobs:
             --mount type=bind,source="$PWD/tests/check_image_runtime.py",target=/tmp/check_image_runtime.py,readonly \
             --entrypoint python a2a-registry-runtime:ci \
             -c 'exec(open("/tmp/check_image_runtime.py").read())'
+
+  hello-world:
+    name: Hello World agent
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: hello-world-agent
+    steps:
+      - uses: actions/checkout@v6
+      - uses: astral-sh/setup-uv@v7
+      - name: Test the demo card against the A2A SDK client
+        run: uv run --extra dev pytest tests -v
 
   website:
     name: Website build

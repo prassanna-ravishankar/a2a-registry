@@ -18,11 +18,10 @@ backend/          # FastAPI API + MCP server + background worker
   tests/          # pytest unit + smoke tests
 website/          # Astro 7 frontend with small React islands
 client-python/    # Python SDK (a2a-registry-client on PyPI)
-hello-world-agent/ # Example A2A agent deployed on Cloudflare Workers
+hello-world-agent/ # Demo A2A agent (Python), served at hello.a2aregistry.org from GKE; built by deploy-backend.yml
 helm/a2aregistry/ # Kubernetes Helm chart
 .github/workflows/
   deploy-backend.yml        # test → build → deploy pipeline (main branch)
-  deploy-hello-world-agent.yml  # deploys hello-world-agent to Cloudflare Workers
   publish.yml               # PyPI client publish
 ```
 
