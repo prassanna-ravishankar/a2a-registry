@@ -6,6 +6,7 @@ on:
       - 'backend/**'
       - 'website/**'
       - 'hello-world-agent/**'
+      - 'cloudflare/**'
       - '.github/workflows/**'
 
 permissions:
@@ -96,3 +97,22 @@ jobs:
       - run: npm run build
       - name: Check nginx routes
         run: ./scripts/check-nginx.sh
+
+  cloudflare:
+    name: Cloudflare Foundation
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: cloudflare
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: cloudflare/package-lock.json
+
+      - run: npm ci
+      - run: npm test
+      - run: npm run db:migrate
