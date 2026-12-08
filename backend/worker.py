@@ -21,6 +21,7 @@ from app.models import AgentCreate, Capabilities
 from app.rate_limits import NOT_SENT, JevBudget, prune
 from app.repositories import AgentRepository, HealthCheckRepository
 from app.smoke_test import TASK_PROBE_USER_AGENT, refresh_recovery_notes, smoke_test
+from app.utils import get_following_safe_redirects, is_https
 from app.validators import _normalise_fields, validate_agent_card
 
 HEARTBEAT_FILE = Path("/tmp/worker-heartbeat")
@@ -387,7 +388,8 @@ async def check_agent_health(
     error_message = None
 
     try:
-        async with session.get(
+        async with get_following_safe_redirects(
+            session,
             well_known_uri,
             timeout=aiohttp.ClientTimeout(total=settings.health_check_timeout_seconds),
             headers={
@@ -459,9 +461,14 @@ async def check_agent_health(
             # and refresh_agent_metadata re-validates.
             deferral = None
             try:
-                await refresh_agent_metadata(
-                    agent, card_data, agent_repo, conformance_errors=strict_errors, classify=True,
-                )
+                # Plain-HTTP listings stay discoverable and health-checked, but
+                # their displayed metadata is only ever refreshed over HTTPS.
+                if is_https(str(response.url)):
+                    await refresh_agent_metadata(
+                        agent, card_data, agent_repo, conformance_errors=strict_errors, classify=True,
+                    )
+                else:
+                    bound_logger.debug("metadata_refresh_skipped_plain_http")
             except NOT_SENT as deferred:
                 # Nothing was written; the changed card is classified on a later
                 # cycle. The cycle logs one count per reason instead of a line each.
@@ -508,6 +515,20 @@ async def check_agent_health(
             error_message=error_message,
         )
         bound_logger.warning("health_check_network_error", error=error_message)
+
+    except ValueError as e:
+        # A redirect the card-fetch rules refuse (HTTPS to HTTP, to the registry,
+        # no Location, too many hops): the card is not reachable on those terms.
+        response_time_ms = int((time.time() - start_time) * 1000)
+        error_message = str(e)[:200]
+        await health_repo.create(
+            agent_id=agent_id,
+            status_code=None,
+            response_time_ms=response_time_ms,
+            success=False,
+            error_message=error_message,
+        )
+        bound_logger.warning("health_check_redirect_refused", error=error_message)
 
     except Exception as e:
         response_time_ms = int((time.time() - start_time) * 1000)

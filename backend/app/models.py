@@ -5,7 +5,7 @@ from enum import Enum
 from typing import Any, Literal, Optional
 from uuid import UUID
 
-from pydantic import BaseModel, Field, HttpUrl
+from pydantic import BaseModel, Field, HttpUrl, computed_field
 
 MAX_AGENT_NAME_CHARS = 300
 MAX_AGENT_DESCRIPTION_CHARS = 32_768
@@ -134,6 +134,14 @@ class AgentPublic(AgentInDB):
     is_healthy: Optional[bool] = None
     status_notes: list[str] = Field(default_factory=list)
     task_conformance: Optional[TaskConformance] = None
+
+    @computed_field
+    @property
+    def transport(self) -> Literal["https", "http"]:
+        """"https" only when both the card and the endpoint it names use HTTPS.
+        The registry never chats with or probes an "http" listing."""
+        secure = self.wellKnownURI.scheme == "https" and self.url.scheme == "https"
+        return "https" if secure else "http"
 
 
 class HealthCheck(BaseModel):

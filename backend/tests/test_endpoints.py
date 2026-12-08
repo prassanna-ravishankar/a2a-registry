@@ -983,7 +983,7 @@ def test_chat_targets_card_url_not_well_known_host(client):
     assert response.json()["response"] == "hi from worker"
     instance.record_chat_success.assert_awaited_once()
     # The card was refetched from the agent's stored wellKnownURI, not request input.
-    mock_fetch.assert_called_once_with("https://cesaryague.es/.well-known/agent.json")
+    mock_fetch.assert_called_once_with("https://cesaryague.es/.well-known/agent.json", https_only=True)
     # Crisp old-vs-new signal: the fix builds the client via factory.create(card).
     # The old code used factory.create_from_url and never called create(), so
     # `captured` stays empty against the pre-fix handler.
@@ -1575,7 +1575,7 @@ def test_chat_has_one_card_and_sdk_deadline(client, phase):
     card = {**MOCK_AGENT_CARD, "url": "https://agent.example.com/a2a"}
     closed = []
 
-    async def fetch(_url):
+    async def fetch(_url, **_kwargs):
         await asyncio.sleep(0.12 if phase == "card" else 0.03 if phase == "shared" else 0)
         return card, None
 

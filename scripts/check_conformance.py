@@ -100,7 +100,6 @@ async def check_one(
                 "Accept": "application/json",
             },
             allow_redirects=True,
-            ssl=False,
         ) as resp:
             result.status_code = resp.status
             result.response_ms = int((time.time() - start) * 1000)

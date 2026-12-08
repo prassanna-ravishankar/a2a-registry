@@ -110,6 +110,7 @@ def _format_agent(agent) -> dict:
         "wellKnownURI": str(agent.wellKnownURI) if agent.wellKnownURI else None,
         "version": _untrusted_text(agent.version, 100),
         "conformance": agent.conformance,
+        "transport": getattr(agent, "transport", None),
         "capabilities": _format_capabilities(agent.capabilities),
         "skills": [_format_skill(skill) for skill in (agent.skills or [])[:100]],
         "defaultInputModes": [_untrusted_text(mode, 100) for mode in (agent.defaultInputModes or [])[:20]],
