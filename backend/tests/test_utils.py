@@ -127,13 +127,13 @@ async def test_fetch_agent_card_rejects_private_redirect_target(monkeypatch):
 
     async def fake_guarded_connector(url):
         guarded_urls.append(url)
-        if url.startswith("http://127.0.0.1"):
+        if url.startswith("https://127.0.0.1"):
             raise ValueError("Host '127.0.0.1' resolves to a non-public address")
         return object()
 
     class FakeResponse:
         status = 302
-        headers = {"Location": "http://127.0.0.1/.well-known/agent.json"}
+        headers = {"Location": "https://127.0.0.1/.well-known/agent.json"}
 
         async def __aenter__(self):
             return self
@@ -163,7 +163,7 @@ async def test_fetch_agent_card_rejects_private_redirect_target(monkeypatch):
     assert "non-public" in error
     assert guarded_urls == [
         "https://example.com/.well-known/agent.json",
-        "http://127.0.0.1/.well-known/agent.json",
+        "https://127.0.0.1/.well-known/agent.json",
     ]
 
 

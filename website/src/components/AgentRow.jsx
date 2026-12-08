@@ -19,6 +19,7 @@ export default function AgentRow({ agent, categoryLabel }) {
       <span className="agent-row__identity">
         <strong>{agent.name}</strong>
         {meta && <span>{meta}</span>}
+        {agent.transport === 'http' && <span className="caveat" title="Card or endpoint uses plain HTTP: no chat or task probe">Plain HTTP</span>}
       </span>
       <span className="agent-row__datum agent-row__protocol">
         <span className="agent-row__mobile-label">Protocol</span>

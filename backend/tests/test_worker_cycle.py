@@ -62,6 +62,8 @@ async def test_deferred_review_returns_its_reason_and_still_refreshes_notes(card
     with (
         patch.object(worker, "refresh_agent_metadata", refused),
         patch.object(worker, "refresh_recovery_notes", AsyncMock()) as notes,
+        # The local card server is plain HTTP; production refreshes only over HTTPS.
+        patch.object(worker, "is_https", return_value=True),
     ):
         async with worker.health_check_session() as session:
             reason = await worker.check_agent_health(agent, session=session, health_repo=health_repo, agent_repo=agent_repo)

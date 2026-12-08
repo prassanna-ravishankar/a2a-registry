@@ -16,7 +16,7 @@ from a2a.client import ClientConfig, ClientFactory
 from a2a.types import Message, Part, Role, SendMessageRequest
 from a2a.utils.constants import TransportProtocol
 
-from .utils import guarded_httpx_client
+from .utils import InsecureTransportError, guarded_httpx_client, is_https
 
 if TYPE_CHECKING:
     from .repositories import AgentRepository
@@ -57,6 +57,7 @@ CATEGORY_NOTES = {
     "BLOCKED": "The agent card points at a non-public network address (private, loopback, link-local or metadata). The registry only contacts public endpoints.",
     "INPUT": "Agent endpoint is reachable and validates its input, but rejected the registry's plain-text probe message as invalid params: it expects structured input (for example a data part). The probe cannot exercise this agent's tasks, so task verification is not shown.",
     "INTERNAL": "Agent endpoint reachable but returns an A2A `InternalError` when handling `message/send`. Check server-side error logs.",
+    "INSECURE_TRANSPORT": "Not probed: the agent card or the endpoint it leads to uses plain HTTP. The registry only sends messages to agents over HTTPS, so the listing stays discoverable but is not task-verified and cannot be chatted with here.",
     "TIMEOUT": "Agent endpoint did not respond within the smoke-test timeout. Could be transient; will be re-checked by the health worker.",
     "OTHER": "Smoke test against `message/send` failed with an unrecognised error. See full message in the registry's worker logs.",
 }
@@ -104,6 +105,14 @@ async def refresh_recovery_notes(stored, category: str, agent_repo: "AgentReposi
 
 def classify_error(exc: BaseException) -> str:
     """Map a smoke-test exception to a category string."""
+    # The SDK may wrap the transport's refusal; look through the chain.
+    cause: BaseException | None = exc
+    seen: set[int] = set()
+    while cause is not None and id(cause) not in seen:
+        if isinstance(cause, InsecureTransportError):
+            return "INSECURE_TRANSPORT"
+        seen.add(id(cause))
+        cause = cause.__cause__ or cause.__context__
     name = type(exc).__name__
     text = str(exc)
 
@@ -151,6 +160,9 @@ async def smoke_test(
     response_ms is wall-clock time from connect to last streamed event (or to
     failure), or None if no timing was captured.
     """
+    if not is_https(well_known_uri):
+        return "INSECURE_TRANSPORT", CATEGORY_NOTES["INSECURE_TRANSPORT"], None
+
     parsed = urlparse(well_known_uri)
     base_url = f"{parsed.scheme}://{parsed.netloc}"
     card_path = parsed.path or None
@@ -162,6 +174,7 @@ async def smoke_test(
         # open indefinitely, so the whole probe also has a hard deadline.
         async with asyncio.timeout(SMOKE_TEST_DEADLINE_SECONDS):
             async with guarded_httpx_client(
+                https_only=True,
                 timeout=SMOKE_TEST_TIMEOUT_SECONDS,
                 follow_redirects=True,
                 headers={"User-Agent": user_agent},

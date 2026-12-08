@@ -218,7 +218,7 @@ async def test_probe_never_reaches_a_private_address():
     server = await asyncio.start_server(handle, "127.0.0.1", 0)
     port = server.sockets[0].getsockname()[1]
     try:
-        category, _, _ = await smoke_test(f"http://127.0.0.1:{port}/.well-known/agent-card.json")
+        category, _, _ = await smoke_test(f"https://127.0.0.1:{port}/.well-known/agent-card.json")
     finally:
         server.close()
         await server.wait_closed()

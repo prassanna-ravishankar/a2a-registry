@@ -73,7 +73,13 @@ from .smoke_test import (
     should_reject,
     smoke_test,
 )
-from .utils import fetch_agent_card, guarded_httpx_client, track_api_query
+from .utils import (
+    PLAIN_HTTP_MESSAGE,
+    InsecureTransportError,
+    fetch_agent_card,
+    guarded_httpx_client,
+    track_api_query,
+)
 from .validators import (
     REGISTRY_URL_ERROR,
     is_registry_url,
@@ -994,6 +1000,9 @@ async def chat_with_agent(agent_id: UUID, body: ChatRequest, request: Request):
 
     if _is_private_url(str(agent.url)):
         raise HTTPException(status_code=400, detail="Agent URL is not publicly reachable")
+    # A listing's own state, shown on its record: refused before any network call.
+    if agent.transport != "https":
+        raise HTTPException(status_code=400, detail=PLAIN_HTTP_MESSAGE)
 
     context_id = body.context_id or str(uuid.uuid4())
     message = Message(
@@ -1016,14 +1025,16 @@ async def chat_with_agent(agent_id: UUID, body: ChatRequest, request: Request):
             #
             # The card is refetched from the agent's stored, already-validated
             # wellKnownURI — never from request-controlled input.
-            card_dict, card_error = await fetch_agent_card(str(agent.wellKnownURI))
+            card_dict, card_error = await fetch_agent_card(str(agent.wellKnownURI), https_only=True)
             if card_error or card_dict is None:
                 elapsed_ms = int((time.monotonic() - start) * 1000)
                 detail = f"Could not load agent card: {card_error or 'no data'}"
                 await health_repo.create(agent_id, 502, elapsed_ms, False, detail, source='chat')
                 raise HTTPException(status_code=502, detail=detail)
 
-            async with guarded_httpx_client(timeout=30.0) as http_client:
+            # https_only: the endpoint the SDK selects, and any redirect from it,
+            # must use HTTPS too, or nothing is sent.
+            async with guarded_httpx_client(https_only=True, timeout=30.0) as http_client:
                 factory = ClientFactory(
                     ClientConfig(
                         httpx_client=http_client, streaming=False, supported_protocol_bindings=SUPPORTED_BINDINGS,
@@ -1060,6 +1071,11 @@ async def chat_with_agent(agent_id: UUID, body: ChatRequest, request: Request):
                 # Real text from the agent, not a bare task state or nothing at all.
                 answered = bool(response_text) and not response_text.startswith("Task TASK_STATE_")
                 response_text = response_text or "No response"
+    except InsecureTransportError:
+        elapsed_ms = int((time.monotonic() - start) * 1000)
+        detail = "Agent endpoint does not use HTTPS. The registry only sends messages to agents over HTTPS."
+        await health_repo.create(agent_id, 400, elapsed_ms, False, detail, source='chat')
+        raise HTTPException(status_code=400, detail=detail)
     except (TimeoutError, httpx.TimeoutException):
         elapsed_ms = int((time.monotonic() - start) * 1000)
         await health_repo.create(agent_id, 504, elapsed_ms, False, "Agent request timed out", source='chat')

@@ -1,11 +1,12 @@
 """Utility functions for agent validation and tracking"""
 
 import asyncio
+import contextlib
 import ipaddress
 import json
 import logging
 import socket
-from typing import Any, Optional, Tuple
+from typing import Any, AsyncIterator, Optional, Tuple
 from urllib.parse import urljoin, urlparse
 
 import aiohttp
@@ -40,6 +41,24 @@ _BLOCKED_HOSTS = frozenset({
 _BLOCKED_SUFFIXES = (".internal", ".local", ".svc", ".cluster.local")
 _CGNAT_NETWORK = ipaddress.ip_network("100.64.0.0/10")
 _MAX_AGENT_CARD_REDIRECTS = 3
+
+
+class InsecureTransportError(ValueError):
+    """A request the registry refuses to send without TLS."""
+
+
+PLAIN_HTTP_MESSAGE = (
+    "This agent is listed over plain HTTP. The registry only sends messages to agents over HTTPS."
+)
+
+
+def is_https(url: str) -> bool:
+    return urlparse(url).scheme == "https"
+
+
+def require_https(url: str, what: str = "Agent URL") -> None:
+    if not is_https(url):
+        raise InsecureTransportError(f"{what} must use HTTPS")
 _MAX_AGENT_CARD_BYTES = 1_048_576
 _AGENT_CARD_CHUNK_BYTES = 65_536
 
@@ -170,16 +189,36 @@ class _GuardedNetworkBackend(httpcore.AsyncNetworkBackend):
         await self._inner.sleep(seconds)
 
 
-def guarded_httpx_client(**kwargs: Any) -> httpx.AsyncClient:
+class _HttpsOnlyTransport(httpx.AsyncBaseTransport):
+    """Refuses every request that is not HTTPS. httpx sends each redirect hop as
+    a new request through the transport, so no hop can drop to plain HTTP."""
+
+    def __init__(self, inner: httpx.AsyncBaseTransport) -> None:
+        self._inner = inner
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        if request.url.scheme != "https":
+            raise InsecureTransportError("Agent endpoint must use HTTPS")
+        return await self._inner.handle_async_request(request)
+
+    async def aclose(self) -> None:
+        await self._inner.aclose()
+
+
+def guarded_httpx_client(*, https_only: bool = False, **kwargs: Any) -> httpx.AsyncClient:
     """An httpx client that can only reach public addresses (see _GuardedNetworkBackend).
 
     Used wherever the registry talks to an agent through the A2A SDK. Proxy
     settings from the environment are ignored so they cannot bypass the guard.
+    With https_only, every request, including card fetches, redirect hops and
+    the endpoint the SDK selects, must use HTTPS.
     """
-    transport = httpx.AsyncHTTPTransport()
+    transport: httpx.AsyncBaseTransport = httpx.AsyncHTTPTransport()
     # httpx exposes no public hook for the network backend; the pool reads it
     # when opening each connection.
     transport._pool._network_backend = _GuardedNetworkBackend()
+    if https_only:
+        transport = _HttpsOnlyTransport(transport)
     return httpx.AsyncClient(transport=transport, trust_env=False, **kwargs)
 
 
@@ -205,10 +244,30 @@ def _redirect_url(current_url: str, location: str | None) -> str:
     parsed = urlparse(next_url)
     if parsed.scheme not in {"http", "https"}:
         raise ValueError("Redirect target must use http or https")
+    if is_https(current_url) and parsed.scheme != "https":
+        raise InsecureTransportError("Redirect from HTTPS to plain HTTP refused")
     if is_registry_url(next_url):
         # A card URL elsewhere must not bounce to the registry's own records.
         raise ValueError("Redirect target must not be the registry itself")
     return next_url
+
+
+@contextlib.asynccontextmanager
+async def get_following_safe_redirects(
+    session: aiohttp.ClientSession, url: str, **kwargs: Any,
+) -> AsyncIterator[aiohttp.ClientResponse]:
+    """GET through a shared session, following redirects one hop at a time
+    under the card-fetch rules: never from HTTPS to HTTP, never to the registry.
+    The final response's .url says where the body came from."""
+    current_url = url
+    for _redirect_count in range(_MAX_AGENT_CARD_REDIRECTS + 1):
+        async with session.get(current_url, allow_redirects=False, **kwargs) as response:
+            if 300 <= response.status < 400 and response.status != 304:
+                current_url = _redirect_url(current_url, response.headers.get("Location"))
+                continue
+            yield response
+            return
+    raise ValueError("Too many redirects while fetching agent card")
 
 
 async def _read_bounded_body(content: Any, max_bytes: int) -> bytes | None:
@@ -221,7 +280,11 @@ async def _read_bounded_body(content: Any, max_bytes: int) -> bytes | None:
     return bytes(payload)
 
 
-async def _get_guarded_json(url: str, *, user_agent: str) -> Tuple[Optional[dict[str, Any]], Optional[str]]:
+async def _get_guarded_json(
+    url: str, *, user_agent: str, https_only: bool = False,
+) -> Tuple[Optional[dict[str, Any]], Optional[str]]:
+    if https_only:
+        require_https(url, "Agent card URL")
     current_url = url
     for _redirect_count in range(_MAX_AGENT_CARD_REDIRECTS + 1):
         connector = await _guarded_connector_for_url(current_url)
@@ -261,9 +324,14 @@ async def _get_guarded_json(url: str, *, user_agent: str) -> Tuple[Optional[dict
     return None, "Too many redirects while fetching agent card"
 
 
-async def fetch_agent_card(well_known_uri: str) -> Tuple[Optional[dict[str, Any]], Optional[str]]:
+async def fetch_agent_card(
+    well_known_uri: str, *, https_only: bool = False,
+) -> Tuple[Optional[dict[str, Any]], Optional[str]]:
     """
     Fetch an agent card from a wellKnownURI.
+
+    A redirect never goes from HTTPS to plain HTTP. With https_only the URL
+    itself must be HTTPS too.
 
     Args:
         well_known_uri: The URL to fetch the agent card from
@@ -275,6 +343,7 @@ async def fetch_agent_card(well_known_uri: str) -> Tuple[Optional[dict[str, Any]
         agent_card, error = await _get_guarded_json(
             well_known_uri,
             user_agent="A2A-Registry/1.0",
+            https_only=https_only,
         )
         if error:
             return None, error
