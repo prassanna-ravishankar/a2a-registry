@@ -1,0 +1,21 @@
+{
+  "name": "a2a-registry-worker",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "dev": "wrangler dev --local",
+    "db:migrate": "wrangler d1 migrations apply DB --local",
+    "bench:import": "python3 spikes/bench_import.py"
+  },
+  "devDependencies": {
+    "@a2a-js/sdk": "1.3.0",
+    "@cloudflare/vitest-plugin": "1.10.4",
+    "typescript": "5.9.3",
+    "vitest": "4.1.0",
+    "wrangler": "4.171.1"
+  }
+}
