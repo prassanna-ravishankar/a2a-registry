@@ -11,7 +11,7 @@ export class ApiError extends Error {
 }
 
 const privateSuffixes = [".localhost", ".local", ".internal", ".svc", ".cluster.local", ".home.arpa"];
-const registryDomains = new Set(["a2aregistry.org", "www.a2aregistry.org"]);
+const registryDomain = "a2aregistry.org";
 const legacyCompat = { enabled: true };
 export const plainHttp = "This agent is listed over plain HTTP. The registry only sends messages to agents over HTTPS.";
 
@@ -24,7 +24,7 @@ export function agentUrl(input: string, httpsOnly: boolean): URL {
   }
   const host = url.hostname.toLowerCase().replace(/\.+$/, "").replace(/^\[|\]$/g, "");
   if (!["http:", "https:"].includes(url.protocol) || url.username || url.password ||
-      (!host.includes(".") && !host.includes(":")) || registryDomains.has(host) ||
+      (!host.includes(".") && !host.includes(":")) || (host === registryDomain || host.endsWith("." + registryDomain)) ||
       privateSuffixes.some(suffix => host.endsWith(suffix)) ||
       (ipaddr.isValid(host) && ipaddr.process(host).range() !== "unicast")) {
     throw new ApiError(400, "Agent endpoint is not publicly reachable");

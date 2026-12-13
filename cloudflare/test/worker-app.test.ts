@@ -2,6 +2,7 @@ import { env } from "cloudflare:workers";
 import { applyD1Migrations, createExecutionContext } from "cloudflare:test";
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import worker from "../src";
+import { agentUrl, guardedFetch } from "../src/outbound";
 import questions from "../src/contracts/jev-questions.json";
 
 const agentId = "12345678-0000-4000-9000-000000000001";
@@ -206,4 +207,72 @@ test("repeated writes advance the watermark even within one SQLite millisecond",
   const read = env.DB.prepare("SELECT updated_at FROM agents WHERE id = ?").bind(agentId);
   const [, first, , second] = await env.DB.batch<{ updated_at: string }>([update, read, update, read]);
   expect(second.results[0].updated_at > first.results[0].updated_at).toBe(true);
+});
+
+test.each(["https://127.0.0.1/card", "https://[::ffff:127.0.0.1]/card", "https://admin.a2aregistry.org/card"])(
+  "rejects nonpublic or registry-owned targets before fetch (%s)", async url => {
+    const outbound = vi.spyOn(globalThis, "fetch");
+    expect(() => agentUrl(url, true)).toThrow(/not publicly reachable/);
+    await expect(guardedFetch(AbortSignal.timeout(5000), true)(url)).rejects.toThrow(/not publicly reachable/);
+    expect(outbound).not.toHaveBeenCalled();
+  },
+);
+
+test.each(["https://127.0.0.1/card", "http://agent.example/next"])(
+  "does not follow a blocked or insecure card redirect (%s)", async location => {
+    const outbound = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(null, { status: 302, headers: { location } }),
+    );
+    await expect(guardedFetch(AbortSignal.timeout(5000), true)(uri)).rejects.toThrow();
+    expect(outbound).toHaveBeenCalledTimes(1);
+  },
+);
+
+test("returns 422 for malformed percent encoding in agent IDs", async () => {
+  for (const endpoint of ["/api/agents/%ZZ", "/api/admin/agents/%C0/review"]) {
+    const result = await request(endpoint, "GET", undefined, admin);
+    expect(result.status).toBe(422);
+    expect(await result.json()).toMatchObject({ detail: [{ type: "uuid_parsing", loc: ["path", "agent_id"] }] });
+  }
+});
+
+test("requires admin authentication for refresh, retire, restore, and snapshot", async () => {
+  await seed();
+  for (const [method, path] of [
+    ["PUT", "/api/agents/" + agentId], ["DELETE", "/api/agents/" + agentId],
+    ["POST", "/api/admin/agents/" + agentId + "/restore"], ["GET", "/api/admin/snapshot"],
+  ]) expect((await request(path, method)).status).toBe(403);
+});
+
+test.each(["hidden", "held"])("excludes %s records and their health history from public reads", async kind => {
+  await seed(agentId, uri, endpoint, kind === "held" ? "pending" : null);
+  if (kind === "hidden") await env.DB.prepare("UPDATE agents SET hidden = 1 WHERE id = ?").bind(agentId).run();
+  await env.DB.prepare("INSERT INTO health_checks(agent_id,status_code,success,response_time_ms) VALUES (?,200,1,25)").bind(agentId).run();
+  for (const suffix of ["", "/health", "/uptime"])
+    expect((await request("/api/agents/" + agentId + suffix)).status).toBe(404);
+  const result = await request("/mcp/", "POST", { jsonrpc: "2.0", id: 2, method: "tools/call",
+    params: { name: "get_agent", arguments: { agent_id: agentId } } }, { accept: "application/json, text/event-stream" });
+  expect((await result.text()).split("\n").find(line => line.startsWith("data: ")))
+    .toContain('"structuredContent":{"result":null}');
+});
+
+test("uses the same LIKE escape for name, description, and tags inside skills", async () => {
+  await seed();
+  const skills = [{ id: "token", name: "literal_name", description: "literal%description", tags: ["literal\\tag"] }];
+  await env.DB.prepare("UPDATE agents SET skills = ? WHERE id = ?").bind(JSON.stringify(skills), agentId).run();
+  for (const search of ["literal\\_name", "literal\\%description", "literal\\\\tag"]) {
+    const response = await request("/api/agents?search=" + encodeURIComponent(search));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ total: 1 });
+  }
+});
+
+test("matches exact Unicode names and documents SQLite's ASCII case folding", async () => {
+  await seed();
+  await env.DB.prepare("UPDATE agents SET name = ?, author = ? WHERE id = ?").bind("ÄB", "Équipe", agentId).run();
+  for (const [query, total] of [["search=ÄB", 1], ["search=äb", 0], ["author=Équipe", 1], ["author=équipe", 0]] as const) {
+    const response = await request("/api/agents?" + encodeURI(query));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ total });
+  }
 });

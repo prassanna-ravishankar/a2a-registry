@@ -158,9 +158,9 @@ export async function listAgents(db: D1Database, filters: Filters) {
     const term = bind("%" + search + "%");
     const fields = ["a.name", "a.description", "a.author", "a.well_known_uri", "a.url"].map(field => `${field} LIKE ${term} ESCAPE char(92)`);
     clauses.push(`(${fields.join(" OR ")} OR EXISTS (
-      SELECT 1 FROM json_each(a.skills) s WHERE json_extract(s.value,'$.name') LIKE ${term}
-      OR json_extract(s.value,'$.description') LIKE ${term}
-      OR EXISTS (SELECT 1 FROM json_each(s.value,'$.tags') t WHERE t.value LIKE ${term})
+      SELECT 1 FROM json_each(a.skills) s WHERE json_extract(s.value,'$.name') LIKE ${term} ESCAPE char(92)
+      OR json_extract(s.value,'$.description') LIKE ${term} ESCAPE char(92)
+      OR EXISTS (SELECT 1 FROM json_each(s.value,'$.tags') t WHERE t.value LIKE ${term} ESCAPE char(92))
     ))`);
   }
   if (conformance === "standard") clauses.push("conformance = 1");
@@ -179,6 +179,12 @@ export async function listAgents(db: D1Database, filters: Filters) {
     ORDER BY ${order} LIMIT ${limitParam} OFFSET ${offsetParam}`).bind(...params);
   const [counts, rows] = await db.batch<AgentRow & { n: number }>([count, page]);
   return { agents: rows.results.map(publicAgent), total: counts.results[0].n, limit, offset, sort };
+}
+
+export async function snapshotAgents(db: D1Database) {
+  const rows = await db.prepare(`SELECT a.*, ${healthColumns} FROM agents a
+    WHERE ${visible} ORDER BY ${ranked}`).all<AgentRow>();
+  return rows.results.map(publicAgent);
 }
 
 export async function getAgent(db: D1Database, id: string) {
@@ -217,7 +223,8 @@ interface HealthAggregate {
 }
 
 export async function health(db: D1Database, id: string) {
-  const row = await db.prepare(`SELECT ${healthAggregate} FROM health_checks WHERE agent_id = ? AND checked_at > ${last24}`)
+  const row = await db.prepare(`SELECT ${healthAggregate} FROM health_checks WHERE agent_id = ?1 AND checked_at > ${last24}
+    AND EXISTS (SELECT 1 FROM agents WHERE id = ?1 AND ${visible})`)
     .bind(id).first<HealthAggregate>();
   return row?.total_checks ? { agent_id: id, ...row, last_check: apiTime(row.last_check), is_healthy: row.successful_checks > 0 } : null;
 }
@@ -229,7 +236,8 @@ interface HealthPoint {
 
 export async function uptime(db: D1Database, id: string, period_days: number) {
   const cutoff = timeAgo(period_days);
-  const where = "WHERE agent_id = ? AND checked_at > ?";
+  const where = `WHERE agent_id = ?1 AND checked_at > ?2
+    AND EXISTS (SELECT 1 FROM agents WHERE id = ?1 AND ${visible})`;
   const aggregate = db.prepare(`SELECT ${healthAggregate} FROM health_checks ${where}`).bind(id, cutoff);
   const recent = db.prepare(`SELECT id, agent_id, checked_at, status_code, response_time_ms, success, error_message
     FROM health_checks ${where} ORDER BY checked_at DESC, id DESC LIMIT 100`).bind(id, cutoff);

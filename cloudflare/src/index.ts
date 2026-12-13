@@ -1,6 +1,6 @@
 import { mcp } from "./mcp";
 import { ApiError } from "./outbound";
-import { categories, categorySlugs, getAgent, health, listAgents, stats, timestamp, uptime, uptimeSummaries } from "./registry";
+import { categories, categorySlugs, getAgent, health, listAgents, snapshotAgents, stats, timestamp, uptime, uptimeSummaries } from "./registry";
 import { changeAgent, chat, checkAgent, flagAgent, preview, register, restoreAgent, reviewAgent, type Env } from "./writes";
 import { object } from "./cards";
 import discovery from "./contracts/discovery.json";
@@ -35,6 +35,16 @@ function uuid(raw: string, field: "path" | "body" = "path") {
   const error = index >= 0 ? `invalid character: expected an optional prefix of \`urn:uuid:\` followed by [0-9a-fA-F-], found \`${value[index]}\` at ${index + 1}`
     : `invalid length: expected length 32 for simple format, found ${value.length}`;
   invalid("uuid_parsing", [field, "agent_id"], "Input should be a valid UUID, " + error, raw, { error });
+}
+
+function pathUuid(raw: string) {
+  let decoded = raw;
+  try {
+    decoded = decodeURIComponent(raw);
+  } catch (error) {
+    if (!(error instanceof URIError)) throw error;
+  }
+  return uuid(decoded);
 }
 
 async function payload(request: Request, optional = false) {
@@ -125,15 +135,9 @@ function track(env: Env, ctx: ExecutionContext, endpoint: string, id?: string) {
 }
 
 async function snapshot(db: D1Database) {
-  const agents = [];
-  let total = 0;
-  for (let offset = 0; ; offset += 100) {
-    const page = await listAgents(db, { sort: "ranked", limit: 100, offset });
-    total = page.total;
-    agents.push(...page.agents);
-    if (!page.agents.length || agents.length >= total) break;
-  }
-  return Response.json({ generated_at: timestamp(), total, agents, uptime: await uptimeSummaries(db, agents.map(agent => agent.id), 30),
+  const agents = await snapshotAgents(db);
+  return Response.json({ generated_at: timestamp(), total: agents.length, agents,
+    uptime: await uptimeSummaries(db, agents.map(agent => agent.id), 30),
     stats: await stats(db), categories: await categories(db) }, { headers: { "cache-control": "no-store" } });
 }
 
@@ -208,7 +212,7 @@ async function api(request: Request, url: URL, env: Env, ctx: ExecutionContext):
   const adminMatch = /^\/api\/admin\/agents\/([^/]+)\/(restore|review)$/.exec(pathname);
   if (adminMatch) {
     const [, raw, action] = adminMatch;
-    const id = uuid(decodeURIComponent(raw));
+    const id = pathUuid(raw);
     await admin(request, env);
     if (method === "POST" && action === "restore") return restoreAgent(env, id);
     if (action === "review") {
@@ -225,7 +229,7 @@ async function api(request: Request, url: URL, env: Env, ctx: ExecutionContext):
   const match = /^\/api\/agents\/([^/]+)(?:\/(health|uptime|flag|chat|recheck|notes))?$/.exec(pathname);
   if (match) {
     const [, raw, action] = match;
-    const id = uuid(decodeURIComponent(raw));
+    const id = pathUuid(raw);
     if (method === "GET") {
       if (!action) return readResult(await getAgent(db, id));
       if (action === "health") return readResult(await health(db, id));
