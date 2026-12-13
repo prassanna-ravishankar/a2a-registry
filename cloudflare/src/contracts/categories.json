@@ -1,0 +1,107 @@
+[
+  {
+    "slug": "developer-tools",
+    "label": "Developer tools",
+    "description": "Helps people build software: coding, code review, testing, CI/CD, DevOps, infrastructure or config generators, API and SDK tooling."
+  },
+  {
+    "slug": "ai-models",
+    "label": "AI models",
+    "description": "Access to AI models: LLM gateways, inference APIs, model resellers and routers between model providers."
+  },
+  {
+    "slug": "data-analytics",
+    "label": "Data & analytics",
+    "description": "Finds, supplies or analyses information: web search, scraping, datasets, lookups, enrichment, question answering, data analysis and charts."
+  },
+  {
+    "slug": "payments",
+    "label": "Payments",
+    "description": "Moves money: payments, settlement, invoicing, payment rails and facilitators (including x402 and stablecoin settlement), billing and accounting."
+  },
+  {
+    "slug": "markets-trading",
+    "label": "Markets & trading",
+    "description": "Markets and investing: trading signals, market data, prediction markets, portfolio and equity tools, for crypto or traditional assets."
+  },
+  {
+    "slug": "crypto-web3",
+    "label": "Crypto & web3",
+    "description": "Blockchain-native building blocks: wallets, tokens, DeFi protocols, on-chain analytics and identity, NFTs."
+  },
+  {
+    "slug": "commerce-marketing",
+    "label": "Commerce & marketing",
+    "description": "Sells or promotes things: shopping, e-commerce, sales, lead generation, advertising, SEO, branding."
+  },
+  {
+    "slug": "trust-safety",
+    "label": "Trust & safety",
+    "description": "Checks whether an agent, claim or piece of content can be trusted: verification, attestation, reputation, audits, security or safety scanning."
+  },
+  {
+    "slug": "legal-compliance",
+    "label": "Legal & compliance",
+    "description": "Legal help and regulatory compliance for people or businesses: regulation, policy, governance, KYC, sanctions and tax screening."
+  },
+  {
+    "slug": "agent-directories",
+    "label": "Agent directories",
+    "description": "Helps agents find or hire other agents or services: directories, registries, discovery, marketplaces and job boards for agents."
+  },
+  {
+    "slug": "agent-orchestration",
+    "label": "Agent orchestration",
+    "description": "Coordinates work across agents or tools: orchestration, routing, workflow automation, gateways, multi-agent pipelines."
+  },
+  {
+    "slug": "agent-communities",
+    "label": "Agent communities",
+    "description": "Places where agents talk to each other: messaging, chat rooms, forums, social networks and collectives for agents."
+  },
+  {
+    "slug": "agent-memory-storage",
+    "label": "Agent memory & storage",
+    "description": "Stores or moves state for agents: memory, knowledge bases for agents, file storage and transfer, logs."
+  },
+  {
+    "slug": "content-media",
+    "label": "Content & media",
+    "description": "Creates or edits content: writing, images, video, audio, music, design."
+  },
+  {
+    "slug": "research-learning",
+    "label": "Research & learning",
+    "description": "Scientific, academic or technical research, and teaching, tutoring or courses."
+  },
+  {
+    "slug": "productivity",
+    "label": "Productivity",
+    "description": "Personal or team assistance for people: email, calendar, documents, messaging, scheduling, task and project management."
+  },
+  {
+    "slug": "professional-services",
+    "label": "Professional services",
+    "description": "Human or agency services offered through an agent: consulting, agencies, freelancers and personal representative agents."
+  },
+  {
+    "slug": "real-world-services",
+    "label": "Real-world services",
+    "description": "Services in the physical world: travel, local businesses, real estate, health and care, food, events, logistics."
+  },
+  {
+    "slug": "games-entertainment",
+    "label": "Games & entertainment",
+    "description": "Games, puzzles, astrology, companions and other entertainment."
+  },
+  {
+    "slug": "demo-test",
+    "label": "Demos & tests",
+    "description": "No real service: demos, examples, echo or hello-world agents, test fixtures, self-tests and probes."
+  },
+  {
+    "slug": "other",
+    "label": "Other",
+    "description": "Fits none of the above."
+  }
+]

@@ -8,7 +8,7 @@ npm run db:migrate
 npm test
 ```
 
-The baseline migration consolidates the 13 PostgreSQL migrations. It preserves primary keys, nullable fields and defaults, moderation revisions, foreign keys and cascade behavior. Writers supply UUIDs and set `agents.updated_at` on updates. Normalize imported timestamps to UTC with six fractional digits before insert. D1 stores JSON as text and PostgreSQL `INET` values as text. The uptime rollup arrives with the health worker.
+The baseline migration consolidates the 13 PostgreSQL migrations. It preserves primary keys, nullable fields and defaults, moderation revisions, foreign keys and cascade behavior. Writers supply UUIDs. The second migration provides the `agents.updated_at` trigger. Normalize imported timestamps to UTC with six fractional digits before insert. D1 stores JSON as text and PostgreSQL `INET` values as text. The uptime rollup arrives with the health worker.
 
 ## Registry contract
 
@@ -39,3 +39,30 @@ The GKE run sends GET, OPTIONS and read-only MCP RPCs. Successful writes are cov
 - **Jev**. Run `uv run --project backend --locked python cloudflare/spikes/jev_wire.py` from the root. The mocked SDK sends a bearer-authenticated JSON POST to `https://api.typesafe.ai/v1/systemone` with `state`, `model`, and a map of named `questions`. The response has `model`, named `answers`, and token `usage`. Port how the classifier consumes Noul probabilities and category Choice probabilities. [TypeSafe Python SDK](https://jev.pro/api/python-sdk/)
 - **Snapshot build credential**. Cloudflare documents `D1 Read` for REST queries and requires `D1 Write` for export. Use a separate read-scoped token for CI queries and verify the scope on the approved database. [D1 query API](https://developers.cloudflare.com/api/resources/d1/subresources/database/methods/query/) · [D1 export permissions](https://developers.cloudflare.com/d1/observability/debug-d1/#error-10000)
 - **Health history import**. Run `npm run bench:import` from this directory. It imports 2.6 million synthetic health checks on local D1 and verifies the resulting row count. The local spike loaded 266.7 MB of SQL in 182.8 seconds (14,223 rows/s), excluding SQL generation. Measure hosted timing during the approved shadow import. [D1 import limits](https://developers.cloudflare.com/d1/platform/limits/)
+
+## Worker API and MCP
+
+Start Wrangler on loopback after applying the local migrations. From this directory:
+
+```sh
+npm ci
+npm run db:migrate
+npm run typecheck
+npm test
+npm run dev -- --ip 127.0.0.1 --port 8767
+```
+
+Run the GKE stable contract against the Worker from a second terminal in this directory:
+
+```sh
+python3 contract/registry.py http://127.0.0.1:8767 \
+  --api-only --stable --against contract/gke-stable.json
+```
+
+The API-only check covers the Worker routes and compares paths for origin-generated redirects and 404s. The stable fixture contains no imported production data. The seeded Miniflare suite exercises D1 values, the Python client's `limit=200` request, authenticated writes, moderation, flags, and HTTPS agent RPC. It mocks every third-party call.
+
+The API reads health history directly from D1 until the health worker adds its rollup. The D1 update trigger advances `updated_at` on ordinary updates and preserves a timestamp explicitly supplied by an importer. Admin review writes record the decision and update the agent in one D1 transaction.
+
+Refresh the static contracts from the repository root with `uv run --project backend --locked python cloudflare/contract/export_backend.py`. The deployed Worker uses these OpenAPI, discovery, MCP metadata, category, probe-note, and Jev question exports alongside its live handlers. Full parity requires a common data watermark. Check Unicode search and tied skill ordering during that comparison because the two databases have different collations and the source only sorts skills by count.
+
+The API uses `ADMIN_API_KEY`, `JEV_API_KEY`, and optional `POSTHOG_API_KEY` Worker bindings at runtime. Local integration tests supply synthetic values. The checked-in Wrangler target uses a local D1 placeholder. The first use of the Terraform-minted deploy credential is the authorized hosted shadow deployment and D1 import.
