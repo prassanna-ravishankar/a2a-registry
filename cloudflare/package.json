@@ -10,7 +10,7 @@
     "dev": "wrangler dev --local",
     "db:migrate": "wrangler d1 migrations apply DB --local",
     "bench:import": "python3 spikes/bench_import.py",
-    "typecheck": "wrangler types .wrangler/runtime.d.ts && tsc"
+    "typecheck": "node -e \"require('node:fs').mkdirSync('.wrangler', { recursive: true })\" && wrangler types .wrangler/runtime.d.ts && tsc"
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "1.10.4",
