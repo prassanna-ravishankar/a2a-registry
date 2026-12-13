@@ -124,7 +124,7 @@ jobs:
           worker_pid=$!
           trap 'kill "$worker_pid" 2>/dev/null || true; cat "$worker_log"' EXIT
           base=http://127.0.0.1:8767
-          for attempt in {1..30}; do
+          for _ in {1..30}; do
             if curl --fail --silent "$base/api/health" > /dev/null; then
               break
             fi
