@@ -1,3 +1,4 @@
+import { canonical, copyNumberTokens } from "./canonical";
 import questions from "./contracts/jev-questions.json";
 import { jevLimits, meter } from "./limits";
 import { ApiError, boundedJson, type Card } from "./outbound";
@@ -8,13 +9,6 @@ const model = "jev-1.13.0";
 const secondaryThreshold = 0.3;
 const windowLimit = 3000;
 const overlap = 200;
-
-function canonical(value: unknown): string {
-  if (Array.isArray(value)) return "[" + value.map(canonical).join(",") + "]";
-  if (value && typeof value === "object") return "{" + Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
-    .map(([key, member]) => JSON.stringify(key) + ":" + canonical(member)).join(",") + "}";
-  return JSON.stringify(value);
-}
 
 function* strings(value: unknown, path = "$"): Generator<[string, string]> {
   if (Array.isArray(value)) {
@@ -110,16 +104,26 @@ async function verdict(db: D1Database, apiKey: string | undefined, client: strin
   };
 }
 
-export async function assess(db: D1Database, key: string | undefined, record: unknown, card: Card, existing?: AgentRow, client?: string) {
+function reviewDocument(record: unknown, card: Card) {
   const signatures = Array.isArray(card.signatures)
     ? card.signatures.map(sig => {
       if (!sig || typeof sig !== "object") return sig;
       const { protected: _protected, signature: _signature, ...staticMembers } = sig;
-      return staticMembers;
+      return copyNumberTokens(sig, staticMembers);
     }) : card.signatures;
-  const document = { record, live_card: signatures === undefined ? card : { ...card, signatures } };
+  return { record, live_card: signatures === undefined ? card : copyNumberTokens(card, { ...card, signatures }) };
+}
+
+async function fingerprint(document: unknown) {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(canonical(document)));
-  const sha = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
+export const cardFingerprint = (record: unknown, card: Card) => fingerprint(reviewDocument(record, card));
+
+export async function assess(db: D1Database, key: string | undefined, record: unknown, card: Card, existing?: AgentRow, client?: string) {
+  const document = reviewDocument(record, card);
+  const sha = await fingerprint(document);
   if (existing?.jev_card_sha256 === sha && existing.review_status !== "unscored") return null;
 
   let result: Awaited<ReturnType<typeof verdict>> | null = null;

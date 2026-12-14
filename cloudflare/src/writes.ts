@@ -1,5 +1,5 @@
 import { Role, TaskState, type Part } from "@a2a-js/sdk";
-import { ApiError, agentUrl, fetchCard, plainHttp, sendAgentMessage, type Card } from "./outbound";
+import { AgentNetworkError, ApiError, agentUrl, fetchCard, plainHttp, sendAgentMessage, type Card } from "./outbound";
 import { clientKey, jevLimits, meter, meterClient, recheck, refresh, registration } from "./limits";
 import { assess, held } from "./moderation";
 import { capabilities, getAgent, skill, timestamp, visible, type AgentRow } from "./registry";
@@ -23,7 +23,7 @@ const pending = (id: string) => Response.json({
 }, { status: 202 });
 
 function validCardUri(input: string, requireCardPath: boolean) {
-  const url = agentUrl(input, false);
+  const url = agentUrl(input, false, true);
   if (requireCardPath && ![...rootPaths, "/agent-card.json", "/agent.json"].some(path => url.href.endsWith(path)))
     throw new ApiError(400, cardPathError);
   return url.href;
@@ -124,11 +124,12 @@ async function runProbe(uri: string) {
   const start = Date.now(), signal = AbortSignal.timeout(25_000);
   let category: keyof typeof probeNotes = "WORKING";
   try {
-    await sendAgentMessage(await fetchCard(uri, signal, true), "Hello, what can you do?", crypto.randomUUID(), signal);
+    await sendAgentMessage(await fetchCard(uri, signal, true), "Hello, what can you do?", crypto.randomUUID(), signal, "probe");
   } catch (error) {
     const status = error instanceof ApiError ? error.status : null;
     const message = error instanceof Error ? error.message : "";
     if (signal.aborted) category = "TIMEOUT";
+    else if (error instanceof AgentNetworkError) category = error.category;
     else if (message.includes("does not use HTTPS")) category = "INSECURE_TRANSPORT";
     else if (message.includes("not publicly reachable")) category = "BLOCKED";
     else if (/no compatible transport/i.test(message)) category = "NO_TRANSPORTS";
@@ -194,21 +195,26 @@ async function applyCard(env: Env, row: AgentRow, uri: string, card: Card, clien
   return review ? review.review_status : row.review_status;
 }
 
-export async function preview(env: Env, request: Request, body: Card) {
+interface Registration {
+  wellKnownURI: string;
+  author?: string | null;
+}
+
+export async function preview(env: Env, request: Request, body: Registration) {
+  const uri = validCardUri(body.wellKnownURI, true);
   await meterClient(env.DB, request, "preview");
-  const uri = validCardUri(String(body.wellKnownURI ?? ""), true);
   const card = await submittedCard(uri);
-  const agent = cardRecord(card, uri, typeof body.author === "string" ? body.author : "Unknown");
+  const agent = cardRecord(card, uri, body.author || "Unknown");
   const errors = validateCard(card, true);
   return Response.json({ agent: { ...agent, conformance: null, conformance_errors: null },
     evidence: { fetched: true, conformant: !errors.length, errors } });
 }
 
-export async function register(env: Env, request: Request, body: Card, requireCardPath: boolean) {
+export async function register(env: Env, request: Request, body: Registration, requireCardPath: boolean) {
   const db = env.DB, client = clientKey(request);
+  const uri = validCardUri(body.wellKnownURI, requireCardPath);
   await meterClient(db, request, "submit");
   await meter(db, jevLimits(client), 0);
-  const uri = validCardUri(String(body.wellKnownURI ?? ""), requireCardPath);
   const hostname = new URL(uri).hostname;
   const listed = await db.prepare(`SELECT * FROM agents WHERE well_known_uri = ?1
     OR (hidden = 0 AND well_known_uri LIKE ?2) ORDER BY (well_known_uri = ?1) DESC LIMIT 1`)
@@ -216,7 +222,7 @@ export async function register(env: Env, request: Request, body: Card, requireCa
   if (listed) checkRefresh(listed);
   await meter(db, listed ? refresh(listed.id) : registration(), 1);
   const card = await submittedCard(uri);
-  const record = cardRecord(card, uri, typeof body.author === "string" ? body.author : "Unknown");
+  const record = cardRecord(card, uri, body.author || "Unknown");
   const duplicateRows = await db.prepare(`SELECT * FROM agents WHERE hidden = 0 AND
     (rtrim(url,'/') = rtrim(?,'/') OR (lower(trim(name)) = lower(trim(?)) AND lower(trim(author)) = lower(trim(?)))) LIMIT 2`)
     .bind(record.url, record.name, record.author).all<AgentRow>();

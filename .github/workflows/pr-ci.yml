@@ -117,6 +117,8 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run db:migrate
+      - name: Seed one public agent for the contract
+        run: npm exec -- wrangler d1 execute DB --local --file contract/local-agent.sql
       - name: Compare local Worker with the GKE contract
         run: |
           worker_log=$(mktemp)

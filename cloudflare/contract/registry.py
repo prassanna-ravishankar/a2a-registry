@@ -186,6 +186,18 @@ def capture(base, *, stable=False, full=False, admin_key=None, alias=None, api_o
     rpc("notifications/initialized", "notifications/initialized", {}, request_id=None)
     rpc("tools/list", "tools/list", {})
     rpc("get_agent missing", "tools/call", {"name": "get_agent", "arguments": {"agent_id": MISSING_ID}})
+    if stable:
+        public = expect("GET /api/agents (MCP fixture)", request(base, "/api/agents?sort=created&limit=1"), 200)["body"]
+        if not public["agents"]:
+            raise ContractError("Stable MCP coverage requires one visible agent; load the synthetic local-agent.sql fixture")
+        agent = public["agents"][0]
+        result = rpc("get_agent found", "tools/call", {"name": "get_agent", "arguments": {"agent_id": agent["id"]}})
+        expected = result.get("structuredContent")
+        wrapped = expected.get("result") if isinstance(expected, dict) and set(expected) == {"result"} else None
+        if not isinstance(wrapped, dict) or wrapped.get("id") != agent["id"]:
+            raise ContractError("MCP get_agent found: expected the selected agent under structuredContent.result")
+        # Compare the wire shape while allowing GKE and local D1 to use different agents.
+        cases["MCP get_agent found"]["body"] = {"structuredContent": {"result": "selected agent"}, "isError": False}
     if not stable:
         for name, arguments in (
             ("search_agents", {"query": "agent", "limit": 3}),

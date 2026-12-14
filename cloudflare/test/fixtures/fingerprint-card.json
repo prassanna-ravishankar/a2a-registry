@@ -1,0 +1,35 @@
+{
+  "name": "Synthetic fingerprint agent",
+  "description": "A representative card for comparing moderation fingerprints",
+  "protocol_version": "0.3.0",
+  "url": "https://fixture.example/rpc",
+  "version": "1.0.0",
+  "provider": {"organization": "Fixture tools", "url": "https://fixture.example"},
+  "capabilities": {
+    "streaming": false,
+    "extensions": [{
+      "uri": "https://fixture.example/extensions/metrics",
+      "required": false,
+      "params": {
+        "integral": 4.0,
+        "negativeZero": -0.0,
+        "integer": 9007199254740993,
+        "precision": 0.1234567890123456789,
+        "small": 1e-7,
+        "decimalThreshold": 0.0001,
+        "scientificThreshold": 1e16,
+        "unicode": {"😀": 3.0, "": 0.5},
+        "numbers": [1, 1.0, 1e0, 5e-324, -7.8e-20]
+      }
+    }]
+  },
+  "default_input_modes": ["text/plain"],
+  "default_output_modes": ["text/plain"],
+  "skills": [{"id": "lookup", "name": "Look up", "description": "Find records", "tags": ["search"], "input_modes": ["text/plain"]}],
+  "signatures": [{
+    "protected": "discarded",
+    "signature": "discarded",
+    "header": {"counter": 2.0}
+  }],
+  "latency": 10.0
+}

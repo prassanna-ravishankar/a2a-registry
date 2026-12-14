@@ -3,24 +3,13 @@ import { ApiError } from "./outbound";
 import { categories, categorySlugs, getAgent, health, listAgents, snapshotAgents, stats, timestamp, uptime, uptimeSummaries } from "./registry";
 import { changeAgent, chat, checkAgent, flagAgent, preview, register, restoreAgent, reviewAgent, type Env } from "./writes";
 import { object } from "./cards";
+import { InvalidRequest, validateSubmission, type ValidationIssue } from "./submission";
 import discovery from "./contracts/discovery.json";
 import openapi from "./contracts/openapi.json";
 
 const corsOrigins = new Set(["http://localhost:5173", "https://a2aregistry.org", "https://www.a2aregistry.org"]);
 const corsMethods = "DELETE, GET, HEAD, OPTIONS, PATCH, POST, PUT";
 const uuidExpression = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-class InvalidRequest extends Error {
-  constructor(public issues: ValidationIssue[]) { super("Validation failed"); }
-}
-
-interface ValidationIssue {
-  type: string;
-  loc: [string, ...Array<string | number>];
-  msg: string;
-  input: unknown;
-  ctx?: Record<string, unknown>;
-}
 
 function invalid(type: string, loc: ValidationIssue["loc"], msg: string, input: unknown, ctx?: ValidationIssue["ctx"]): never {
   throw new InvalidRequest([{ type, loc, msg, input, ...(ctx ? { ctx } : {}) }]);
@@ -196,16 +185,7 @@ async function api(request: Request, url: URL, env: Env, ctx: ExecutionContext):
     }
   }
   if (method === "POST" && ["/api/agents", "/api/agents/register", "/api/agents/preview"].includes(pathname)) {
-    const body = await payload(request);
-    requiredString(body, "wellKnownURI");
-    optionalString(body, "author");
-    if (pathname === "/api/agents") {
-      const required = ["protocolVersion", "name", "description", "author", "url", "version", "capabilities", "defaultInputModes", "defaultOutputModes", "skills"];
-      const issues = required.filter(key => !Object.hasOwn(body, key)).map(key => ({
-        type: "missing", loc: ["body", key] as ValidationIssue["loc"], msg: "Field required", input: body,
-      }));
-      if (issues.length) throw new InvalidRequest(issues);
-    }
+    const body = validateSubmission(await payload(request), pathname === "/api/agents");
     return pathname.endsWith("/preview") ? preview(env, request, body) : register(env, request, body, pathname.endsWith("/register"));
   }
 

@@ -47,6 +47,7 @@ Start Wrangler on loopback after applying the local migrations. From this direct
 ```sh
 npm ci
 npm run db:migrate
+npm exec -- wrangler d1 execute DB --local --file contract/local-agent.sql
 npm run typecheck
 npm test
 npm run dev -- --ip 127.0.0.1 --port 8767
@@ -66,3 +67,7 @@ The API reads health history directly from D1 until the health worker adds its r
 Refresh the static contracts from the repository root with `uv run --project backend --locked python cloudflare/contract/export_backend.py`. The deployed Worker uses these OpenAPI, discovery, MCP metadata, category, probe-note, and Jev question exports alongside its live handlers. Full parity requires a common data watermark. SQLite LIKE folds ASCII case only. This affects search, author filters, and host duplicate matching. Count non-ASCII names, authors, and hosts in the import verification and compare those cases explicitly. The source only sorts skills by count, so compare tied skills separately. Snapshot responses are generated on demand using a single ranked agent selection and remain private.
 
 The API uses `ADMIN_API_KEY`, `JEV_API_KEY`, and optional `POSTHOG_API_KEY` Worker bindings at runtime. Local integration tests supply synthetic values. The checked-in Wrangler target uses a local D1 placeholder. The first use of the Terraform-minted deploy credential is the authorized hosted shadow deployment and D1 import.
+
+Task probes follow same-origin HTTPS 307 and 308 responses with the original POST. User chat and other POST redirects stop at the redirect response. The probe maps Cloudflare's documented DNS and prohibited-address diagnostics to the registry categories. Verify any opaque runtime refusal in the hosted shadow. [Cloudflare debug headers](https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-error-headers/) · [Cloudflare prohibited IP error](https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-1xxx-errors/error-1002/)
+
+Regenerate the synthetic card's reference review hash from the repository root with `uv run --project backend --locked python cloudflare/contract/fingerprint_fixture.py`. The Worker test compares with that Python hash and covers integral floats, wide integers, high-precision decimals, and Unicode keys.

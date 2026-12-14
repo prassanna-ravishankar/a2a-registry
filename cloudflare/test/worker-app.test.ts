@@ -1,3 +1,5 @@
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { env } from "cloudflare:workers";
 import { applyD1Migrations, createExecutionContext } from "cloudflare:test";
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
@@ -159,14 +161,20 @@ test("records a valid flag and rate limits further requests across Worker reques
 
 test("MCP tools read D1 and retain the untrusted metadata label", async () => {
   await seed();
-  const response = await request("/mcp/", "POST", { jsonrpc: "2.0", id: 1, method: "tools/call",
-    params: { name: "get_agent", arguments: { agent_id: agentId } } }, { accept: "application/json, text/event-stream" });
-  expect(response.status).toBe(200);
-  expect(response.headers.get("content-type")).toBe("text/event-stream");
-  const data = (await response.text()).split("\n").find(line => line.startsWith("data: "))!;
-  expect(JSON.parse(data.slice(6)).result.structuredContent).toMatchObject({
-    id: agentId, _meta: { content_trust: "untrusted_third_party" },
+  const client = new Client({ name: "registry-test", version: "1.0.0" }, {});
+  const transport = new StreamableHTTPClientTransport(new URL("https://registry.example/mcp/"), {
+    fetch: (input, init) => worker.fetch(new Request(input, init), binding, ctx),
   });
+  try {
+    await client.connect(transport);
+    await client.listTools();
+    const result = await client.callTool({ name: "get_agent", arguments: { agent_id: agentId } });
+    expect(result.structuredContent).toMatchObject({
+      result: { id: agentId, _meta: { content_trust: "untrusted_third_party" } },
+    });
+  } finally {
+    await client.close();
+  }
 });
 
 test("a capped agent snapshot reads history and keeps the response private", async () => {
@@ -209,10 +217,10 @@ test("repeated writes advance the watermark even within one SQLite millisecond",
   expect(second.results[0].updated_at > first.results[0].updated_at).toBe(true);
 });
 
-test.each(["https://127.0.0.1/card", "https://[::ffff:127.0.0.1]/card", "https://admin.a2aregistry.org/card"])(
+test.each(["https://127.0.0.1/card", "https://[::ffff:127.0.0.1]/card", "https://a2aregistry.org/card", "https://www.a2aregistry.org/card"])(
   "rejects nonpublic or registry-owned targets before fetch (%s)", async url => {
     const outbound = vi.spyOn(globalThis, "fetch");
-    expect(() => agentUrl(url, true)).toThrow(/not publicly reachable/);
+    expect(() => agentUrl(url, true, true)).toThrow(/not publicly reachable/);
     await expect(guardedFetch(AbortSignal.timeout(5000), true)(url)).rejects.toThrow(/not publicly reachable/);
     expect(outbound).not.toHaveBeenCalled();
   },
@@ -275,4 +283,98 @@ test("matches exact Unicode names and documents SQLite's ASCII case folding", as
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ total });
   }
+});
+
+test("allows the hello agent subdomain for cards and messaging", async () => {
+  const hello = "https://hello.a2aregistry.org";
+  const helloCard = hello + "/.well-known/agent-card.json";
+  const helloEndpoint = hello + "/rpc";
+  await seed(agentId, helloCard, helloEndpoint);
+  const outbound = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const req = new Request(input, init);
+    if (req.url === helloCard) return Response.json({ ...card, url: helloEndpoint });
+    expect(req.url).toBe(helloEndpoint);
+    const rpc = await req.json() as { id: number };
+    return Response.json({ jsonrpc: "2.0", id: rpc.id, result: {
+      kind: "message", role: "agent", messageId: "hello", parts: [{ kind: "text", text: "hello" }],
+    } });
+  });
+  expect((await request("/api/agents/" + agentId + "/chat", "POST", { message: "test" })).status).toBe(200);
+  expect((await request("/api/agents/" + agentId + "/recheck", "POST")).status).toBe(200);
+  expect(outbound).toHaveBeenCalledTimes(4);
+});
+
+test.each([
+  [{ wellKnownURI: "relative" }, "url_parsing", "wellKnownURI"],
+  [{ wellKnownURI: "ftp://example.com/agent.json" }, "url_scheme", "wellKnownURI"],
+  [{ wellKnownURI: "https://example.com/" + "a".repeat(2083) }, "url_too_long", "wellKnownURI"],
+  [{ wellKnownURI: uri, author: 4 }, "string_type", "author"],
+  [{ wellKnownURI: uri, author: "a".repeat(301) }, "string_too_long", "author"],
+] as const)("validates registration body before metering (%j)", async (body, type, field) => {
+  const outbound = vi.spyOn(globalThis, "fetch");
+  for (const path of ["/api/agents/register", "/api/agents/preview"]) {
+    const result = await request(path, "POST", body);
+    expect(result.status).toBe(422);
+    expect(await result.json()).toMatchObject({ detail: [{ type, loc: ["body", field], input: body[field] }] });
+  }
+  expect(await env.DB.prepare("SELECT count(*) AS n FROM rate_limit_counters").first("n")).toBe(0);
+  expect(outbound).not.toHaveBeenCalled();
+});
+
+test("checks types and nested array members of a full submission before metering", async () => {
+  const outbound = vi.spyOn(globalThis, "fetch");
+  const result = await request("/api/agents", "POST", { ...card, wellKnownURI: uri, author: "Fixture",
+    name: 42, capabilities: [], defaultInputModes: [false], skills: [null] });
+  expect(result.status).toBe(422);
+  expect(await result.json()).toMatchObject({ detail: [
+    { type: "string_type", loc: ["body", "name"] },
+    { type: "model_type", loc: ["body", "capabilities"] },
+    { type: "string_type", loc: ["body", "defaultInputModes", 0] },
+    { type: "model_type", loc: ["body", "skills", 0] },
+  ] });
+  expect(await env.DB.prepare("SELECT count(*) AS n FROM rate_limit_counters").first("n")).toBe(0);
+  expect(outbound).not.toHaveBeenCalled();
+});
+
+test.each([307, 308])("only replays same-origin HTTPS probe POSTs on %i", async status => {
+  const sent: Array<{ url: string; body: string }> = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const req = new Request(input, init);
+    sent.push({ url: req.url, body: await req.text() });
+    return req.url === endpoint ? new Response(null, { status, headers: { location: "/moved" } }) : Response.json({});
+  });
+  const signal = AbortSignal.timeout(5000);
+  const init = { method: "POST", body: "probe" };
+  expect((await guardedFetch(signal, true, "probe")(endpoint, init)).status).toBe(200);
+  expect(sent).toEqual([
+    { url: endpoint, body: "probe" }, { url: "https://api.agent.example/moved", body: "probe" },
+  ]);
+  await expect(guardedFetch(signal, true, "chat")(endpoint, init)).rejects.toThrow(/redirected/);
+  expect(sent).toHaveLength(3);
+});
+
+test.each([[302, "/moved"], [307, "https://elsewhere.example/moved"], [308, "http://api.agent.example/moved"]] as const)(
+  "refuses other probe POST redirects before replay (%i, %s)", async (status, location) => {
+    const network = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status, headers: { location } }));
+    await expect(guardedFetch(AbortSignal.timeout(5000), true, "probe")(endpoint, { method: "POST", body: "probe" })).rejects.toThrow();
+    expect(network).toHaveBeenCalledTimes(1);
+  },
+);
+
+test.each([["1016", "DNS"], ["1002", "BLOCKED"]])("classifies the documented Cloudflare diagnostic %s as %s", async (code, category) => {
+  await seed();
+  vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 530,
+    headers: { "cf-error-type": code, "cf-error-origin": "cloudflare" } }));
+  const result = await request("/api/agents/" + agentId + "/recheck", "POST");
+  expect(result.status).toBe(200);
+  expect(await result.json()).toMatchObject({ task_conformance: { category, passed: false } });
+});
+
+test("classifies the local workerd DNS exception without exposing its raw message", async () => {
+  await seed();
+  const message = "Network connection failed: failed to lookup address information: nodename nor servname provided, or not known";
+  vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error(message));
+  const result = await request("/api/agents/" + agentId + "/recheck", "POST");
+  expect(result.status).toBe(200);
+  expect(await result.json()).toMatchObject({ task_conformance: { category: "DNS", passed: false } });
 });

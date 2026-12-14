@@ -1,3 +1,5 @@
+import { copyNumberTokens } from "./canonical";
+
 export type Card = Record<string, unknown>;
 
 const fields = {
@@ -13,7 +15,7 @@ export const object = (value: unknown): Card =>
 const isObject = (value: unknown): value is Card => !!value && typeof value === "object" && !Array.isArray(value);
 
 function promote(source: Card, aliases: Record<string, string>) {
-  const result = { ...source };
+  const result = copyNumberTokens(source, { ...source });
   for (const [snake, camel] of Object.entries(aliases)) {
     if (Object.hasOwn(result, snake) && !Object.hasOwn(result, camel)) {
       result[camel] = result[snake];

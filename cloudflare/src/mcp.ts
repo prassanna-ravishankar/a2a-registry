@@ -98,9 +98,11 @@ export async function mcp(request: Request, db: D1Database) {
   server.setRequestHandler(ListPromptsRequestSchema, () => ({ prompts: [] }));
   server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
     const value = await call(db, params.name, params.arguments ?? {});
+    const schema = metadata.tools.tools.find(tool => tool.name === params.name)?.outputSchema;
+    const wrap = schema && "x-fastmcp-wrap-result" in schema && schema["x-fastmcp-wrap-result"];
     return {
       content: value == null ? [] : [{ type: "text", text: JSON.stringify(value) }],
-      structuredContent: value == null || Array.isArray(value) ? { result: value } : value,
+      structuredContent: wrap ? { result: value } : value as Record<string, unknown>,
       isError: false,
     };
   });
