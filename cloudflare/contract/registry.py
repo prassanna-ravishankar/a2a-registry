@@ -7,11 +7,12 @@ import os
 import sys
 from pathlib import Path
 from urllib.error import HTTPError
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import urlencode, urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 MISSING_ID = "00000000-0000-0000-0000-000000000000"
 ADMIN_ROUTES = ("/api/admin/snapshot", "/api/admin/flags", "/api/admin/review")
+WEBSITE_PATHS = ("/", "/api-extra", "/mcp-extra", "/llms.txt/extra")
 ALIAS_PATHS = ("/", "/api", "/api/agents?limit=1&sort=created", "/mcp/", "/llms.txt", "/.well-known/ai-plugin.json")
 
 
@@ -80,7 +81,7 @@ def expect(label, response, *statuses):
     return response
 
 
-def capture(base, *, stable=False, full=False, admin_key=None, alias=None):
+def capture(base, *, stable=False, full=False, admin_key=None, alias=None, api_only=False):
     cases = {}
 
     def get(path, *statuses, keep_body=True, headers=None, prefix="GET"):
@@ -105,8 +106,9 @@ def capture(base, *, stable=False, full=False, admin_key=None, alias=None):
     )
     get("/.well-known/ai-plugin.json", 200)
     get("/llms.txt", 200)
-    for path in ("/", "/api-extra", "/mcp-extra", "/llms.txt/extra"):
-        get(path, 200, keep_body=False)
+    if not api_only:
+        for path in WEBSITE_PATHS:
+            get(path, 200, keep_body=False)
     get("/api/agents/not-a-uuid", 422)
     get("/api/agents?category=unknown-contract-category", 400)
     get("/api/agents?sort=invalid", 422)
@@ -184,6 +186,18 @@ def capture(base, *, stable=False, full=False, admin_key=None, alias=None):
     rpc("notifications/initialized", "notifications/initialized", {}, request_id=None)
     rpc("tools/list", "tools/list", {})
     rpc("get_agent missing", "tools/call", {"name": "get_agent", "arguments": {"agent_id": MISSING_ID}})
+    if stable:
+        public = expect("GET /api/agents (MCP fixture)", request(base, "/api/agents?sort=created&limit=1"), 200)["body"]
+        if not public["agents"]:
+            raise ContractError("Stable MCP coverage requires one visible agent; load the synthetic local-agent.sql fixture")
+        agent = public["agents"][0]
+        result = rpc("get_agent found", "tools/call", {"name": "get_agent", "arguments": {"agent_id": agent["id"]}})
+        expected = result.get("structuredContent")
+        wrapped = expected.get("result") if isinstance(expected, dict) and set(expected) == {"result"} else None
+        if not isinstance(wrapped, dict) or wrapped.get("id") != agent["id"]:
+            raise ContractError("MCP get_agent found: expected the selected agent under structuredContent.result")
+        # Compare the wire shape while allowing GKE and local D1 to use different agents.
+        cases["MCP get_agent found"]["body"] = {"structuredContent": {"result": "selected agent"}, "isError": False}
     if not stable:
         for name, arguments in (
             ("search_agents", {"query": "agent", "limit": 3}),
@@ -210,6 +224,29 @@ def capture(base, *, stable=False, full=False, admin_key=None, alias=None):
             cases[label]["location"] = path
 
     return {"version": 1, "mode": "stable" if stable else "full" if full else "sample", "cases": cases}
+
+
+def comparable_api(capture):
+    """Compare Worker-owned paths and normalize origin-generated URLs.
+
+    The source is behind a TLS-terminating proxy and reports HTTP origins.
+    The Worker returns redirects relative to the request and reports its own
+    origin on 404. The path and query still must coincide.
+    """
+    cases = {}
+    for label, response in capture["cases"].items():
+        if label.startswith("Alias GET ") or label in {f"GET {path}" for path in WEBSITE_PATHS}:
+            continue
+        response = response.copy()
+        if label in {"GET /api", "GET /mcp"} and "location" in response:
+            target = urlsplit(urljoin("http://registry", response["location"]))
+            if target.hostname == "registry":
+                response["location"] = target.path + ("?" + target.query if target.query else "")
+        if response["status"] == 404 and isinstance(response.get("body"), dict) and "path" in response["body"]:
+            target = urlsplit(response["body"]["path"])
+            response["body"] = {**response["body"], "path": target.path + ("?" + target.query if target.query else "")}
+        cases[label] = response
+    return {**capture, "cases": cases}
 
 
 def differences(expected, actual, path=""):
@@ -250,6 +287,7 @@ def main():
     outputs.add_argument("--out", type=Path, help="Create a new capture file")
     outputs.add_argument("--against", type=Path, help="Compare with an existing capture")
     parser.add_argument("--admin", action="store_true", help="Use REGISTRY_CONTRACT_ADMIN_KEY for authenticated reads")
+    parser.add_argument("--api-only", action="store_true", help="Compare Worker API and MCP, excluding website and alias paths")
     args = parser.parse_args()
     base = args.base_url
     key = os.environ.get("REGISTRY_CONTRACT_ADMIN_KEY") if args.admin else None
@@ -257,7 +295,7 @@ def main():
         parser.error("--admin requires an HTTPS origin, REGISTRY_CONTRACT_ADMIN_KEY, and sample or full mode")
 
     try:
-        result = capture(base, stable=args.stable, full=args.full, admin_key=key, alias=args.alias)
+        result = capture(base, stable=args.stable, full=args.full, admin_key=key, alias=args.alias, api_only=args.api_only)
         if args.out:
             # Exclusive control of the output path and permissions. Authenticated
             # captures contain private moderation data and must stay out of Git.
@@ -266,6 +304,8 @@ def main():
                 file.write("\n")
         else:
             expected = json.loads(args.against.read_text())
+            if args.api_only:
+                expected, result = comparable_api(expected), comparable_api(result)
             mismatch_count = 0
             for difference in differences(expected, result):
                 mismatch_count += 1

@@ -99,7 +99,7 @@ jobs:
         run: ./scripts/check-nginx.sh
 
   cloudflare:
-    name: Cloudflare Foundation
+    name: Cloudflare Worker
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -114,5 +114,22 @@ jobs:
           cache-dependency-path: cloudflare/package-lock.json
 
       - run: npm ci
+      - run: npm run typecheck
       - run: npm test
       - run: npm run db:migrate
+      - name: Seed one public agent for the contract
+        run: npm exec -- wrangler d1 execute DB --local --file contract/local-agent.sql
+      - name: Compare local Worker with the GKE contract
+        run: |
+          worker_log=$(mktemp)
+          npm exec -- wrangler dev --local --ip 127.0.0.1 --port 8767 > "$worker_log" 2>&1 &
+          worker_pid=$!
+          trap 'kill "$worker_pid" 2>/dev/null || true; cat "$worker_log"' EXIT
+          base=http://127.0.0.1:8767
+          for _ in {1..30}; do
+            if curl --fail --silent "$base/api/health" > /dev/null; then
+              break
+            fi
+            sleep 1
+          done
+          python3 contract/registry.py "$base" --api-only --stable --against contract/gke-stable.json

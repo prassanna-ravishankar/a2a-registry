@@ -1,0 +1,23 @@
+{
+  "WORKING": "Verified working at registration. Agent responds to `message/send` correctly via the A2A SDK.",
+  "NO_TRANSPORTS": "Agent card does not declare any transports compatible with the A2A SDK (e.g. JSONRPC). The SDK cannot connect even though the card validates.",
+  "404": "Agent card is valid but the A2A endpoint returns **404 Not Found** when sending messages. The `message/send` endpoint does not exist at the URL declared in the agent card.",
+  "405": "Agent card is valid but the A2A endpoint returns **405 Method Not Allowed**. Ensure your server accepts POST requests for `message/send` at the URL in your agent card.",
+  "401": "Agent endpoint returns **401 Unauthorized**. Callers need credentials, but the agent card should declare `securitySchemes` and `security` so clients know how to authenticate. See the A2A spec.",
+  "403": "Agent endpoint returns **403 Forbidden** when sending messages. Either the endpoint requires authentication that's not declared in the agent card, or callers are being blocked.",
+  "402": "Agent endpoint returns **402 Payment Required**. Payment-gated agents should declare this in the agent card so clients know what credentials/payment to provide.",
+  "400": "Agent endpoint returns **400 Bad Request** for a standard A2A `message/send` JSON-RPC payload. The request shape may not match what the server expects, or the server may require non-standard fields.",
+  "DNS": "Agent card URL fails DNS resolution. The host appears to be down or decommissioned.",
+  "VERSION": "Agent declares an unsupported A2A protocol version. The SDK expects '1.0' but received a different version string.",
+  "BAD_RESPONSE": "Agent responds but the response shape is missing required A2A fields. Standard A2A SDK clients cannot parse the response. Update your response format to match the A2A spec.",
+  "BAD_JSON": "Agent endpoint does not return valid JSON for `message/send` requests. Ensure the endpoint returns a proper JSON-RPC response.",
+  "METHOD": "Agent does not implement the `message/send` JSON-RPC method. Add support for this method per the A2A spec.",
+  "PARSE": "The official A2A SDK could not parse the `message/send` response because its result does not match the declared protocol schema. For A2A v1.0, return a `SendMessageResponse` containing `task` or `message`, rather than an unwrapped Task object.",
+  "AUTH_BACKEND": "Agent endpoint reachable but returns an internal authentication error from a downstream LLM provider (invalid API key on the agent's side). The agent operator needs to fix their backend credentials.",
+  "BLOCKED": "The agent card points at a non-public network address (private, loopback, link-local or metadata). The registry only contacts public endpoints.",
+  "INPUT": "Agent endpoint is reachable and validates its input, but rejected the registry's plain-text probe message as invalid params: it expects structured input (for example a data part). The probe cannot exercise this agent's tasks, so task verification is not shown.",
+  "INTERNAL": "Agent endpoint reachable but returns an A2A `InternalError` when handling `message/send`. Check server-side error logs.",
+  "INSECURE_TRANSPORT": "Not probed: the agent card or the endpoint it leads to uses plain HTTP. The registry only sends messages to agents over HTTPS, so the listing stays discoverable but is not task-verified and cannot be chatted with here.",
+  "TIMEOUT": "Agent endpoint did not respond within the smoke-test timeout. Could be transient; will be re-checked by the health worker.",
+  "OTHER": "Smoke test against `message/send` failed with an unrecognised error. See full message in the registry's worker logs."
+}

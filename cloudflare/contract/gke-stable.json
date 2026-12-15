@@ -236,6 +236,17 @@
       "media_type": "text/plain",
       "status": 405
     },
+    "MCP get_agent found": {
+      "body": {
+        "isError": false,
+        "structuredContent": {
+          "result": "selected agent"
+        }
+      },
+      "cache-control": "no-cache, no-transform",
+      "media_type": "text/event-stream",
+      "status": 200
+    },
     "MCP get_agent missing": {
       "body": [
         {

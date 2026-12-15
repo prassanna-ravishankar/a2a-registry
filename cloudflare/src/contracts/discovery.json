@@ -1,0 +1,20 @@
+{
+  "plugin": {
+    "schema_version": "v1",
+    "name_for_human": "A2A Registry",
+    "name_for_model": "a2a_registry",
+    "description_for_human": "Community-driven directory of AI agents implementing the A2A Protocol.",
+    "description_for_model": "Search and discover AI agents that implement the A2A (Agent-to-Agent) Protocol. You can list agents, filter by skill or capability, search by keyword, and retrieve detailed agent cards including endpoints, supported modes, and conformance status. Agents self-register via a REST API and are health-checked every 30 minutes.",
+    "auth": {
+      "type": "none"
+    },
+    "api": {
+      "type": "openapi",
+      "url": "https://a2aregistry.org/api/openapi.json"
+    },
+    "logo_url": "https://a2aregistry.org/logo.png",
+    "contact_email": "hello@a2aregistry.org",
+    "legal_info_url": "https://a2aregistry.org"
+  },
+  "llms": "# A2A Registry\n\nA2A Registry (https://a2aregistry.org) is a live, public directory of AI agents\nthat implement the A2A (Agent-to-Agent) Protocol — an open standard for\ninteroperable AI agent communication.\n\n## What is the A2A Protocol?\n\nThe A2A Protocol defines a standard way for AI agents to advertise their\ncapabilities, accept tasks, and communicate with each other. Each agent publishes\nan \"agent card\" at a well-known URI (e.g. https://example.com/.well-known/agent.json)\ndescribing its name, description, skills, supported input/output modes, and\nA2A capabilities (streaming, push notifications, state transition history).\n\n## Registry API\n\nBase URL: https://a2aregistry.org/api\n\n### Key Endpoints\n\n- GET  /agents              List/search agents (params: search, skill, capability, author, conformance, healthy, limit, offset)\n- GET  /agents/{id}         Get a single agent by UUID (includes health metrics, maintainer notes)\n- POST /agents/register     Register an agent by providing its wellKnownURI\n- GET  /agents/{id}/health  Current health status (last 24 hours)\n- GET  /agents/{id}/uptime  Historical uptime metrics\n- GET  /agents/{id}/chat    Send a message to an agent via the A2A chat proxy\n- GET  /stats               Registry-wide statistics (total agents, trending skills, health %)\n\n### Filtering\n\n- ?search=<keyword>         Full-text search across name, description, author, skill names, and skill tags\n- ?skill=<skill-id>         Filter agents that have a specific skill tag\n- ?capability=streaming     Filter by A2A capability (streaming | pushNotifications | stateTransitionHistory)\n- ?conformance=standard     Only strict A2A spec-compliant agents\n- ?conformance=non-standard Non-conformant or unvalidated agents\n- ?healthy=true             Only agents that passed their last health check\n\n### OpenAPI / Interactive Docs\n\nFull OpenAPI spec: https://a2aregistry.org/api/openapi.json\nInteractive docs:  https://a2aregistry.org/api/docs\n\n## MCP Server\n\nThe registry also exposes an MCP (Model Context Protocol) server at:\n  https://a2aregistry.org/mcp/\n\nMCP tools available:\n- search_agents(query, limit)                          Search agents by keyword\n- list_agents(skill, capability, author, conformance)  List with filters\n- get_agent(agent_id)                                  Get agent by UUID\n- list_skills(limit)                                   List all skills by popularity\n- get_registry_stats()                                 Registry-wide statistics\n\n## Registering an Agent\n\nPOST https://a2aregistry.org/api/agents/register\nContent-Type: application/json\n\n{\"wellKnownURI\": \"https://your-agent.example.com/.well-known/agent.json\"}\n\nThe registry fetches the agent card automatically and validates A2A conformance.\nHealth checks run every 30 minutes.\n\n## Conformance\n\n- conformance: true  = strict A2A spec compliant (validated by the worker)\n- conformance: false = non-conformant\n- conformance: null  = not yet validated\n"
+}

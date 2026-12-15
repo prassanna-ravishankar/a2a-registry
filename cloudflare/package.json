@@ -9,13 +9,18 @@
     "test": "vitest run",
     "dev": "wrangler dev --local",
     "db:migrate": "wrangler d1 migrations apply DB --local",
-    "bench:import": "python3 spikes/bench_import.py"
+    "bench:import": "python3 spikes/bench_import.py",
+    "typecheck": "node -e \"require('node:fs').mkdirSync('.wrangler', { recursive: true })\" && wrangler types .wrangler/runtime.d.ts && tsc"
   },
   "devDependencies": {
-    "@a2a-js/sdk": "1.3.0",
     "@cloudflare/vitest-plugin": "1.10.4",
     "typescript": "5.9.3",
     "vitest": "4.1.0",
     "wrangler": "4.171.1"
+  },
+  "dependencies": {
+    "@a2a-js/sdk": "1.3.0",
+    "@modelcontextprotocol/sdk": "1.29.0",
+    "ipaddr.js": "2.3.0"
   }
 }

@@ -1,0 +1,12 @@
+{
+  "name": "Synthetic version one agent",
+  "supportedInterfaces": [
+    {"url": "https://fixture.example/rpc", "protocolBinding": "JSONRPC", "protocolVersion": "1.0"}
+  ],
+  "provider": {"organization": "Fixture tools"},
+  "capabilities": {"extendedAgentCard": true},
+  "securityRequirements": [{"oauth": ["read"]}],
+  "securitySchemes": {"oauth": {"type": "oauth2", "flows": {}, "x-policy": {"quota": 100.0, "precision": 0.01234567890123456789}}},
+  "skills": [],
+  "example": {"revision": 1e16, "initialValue": -0.0}
+}
