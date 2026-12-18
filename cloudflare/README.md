@@ -81,3 +81,7 @@ A JSON object served with a JSON media type counts as reachable. Strict conforma
 Migration 0004 adds a 24-hour cache for agent ranking. Checks from chat and administrative restores invalidate the cache. Once its oldest sample ages out, reads use indexed history until the next health batch refreshes it.
 
 Run `npm test` for synthetic D1 checks with mocked outbound calls. The hosted shadow still needs its own queue, D1 binding and credentials. Keep scheduled triggers off during the shadow comparison to avoid duplicate third-party probes and preserve the common data watermark.
+
+### Local static site
+
+Install dependencies in both `website/` and `cloudflare/` with `npm ci`. From `cloudflare/`, run `npm run db:migrate` and seed the local contract agent as above, then `npm run build:website`. The build reads the local D1 binding directly with the same snapshot query as the admin API. Astro reads a temporary file and writes static assets to `cloudflare/.wrangler/site/`. A missing or malformed file fails the build. The regular website build retains its API source when no snapshot file is supplied.

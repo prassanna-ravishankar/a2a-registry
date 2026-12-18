@@ -1,7 +1,7 @@
 import { scheduled, queue, type HealthJob } from "./health-worker";
 import { mcp } from "./mcp";
 import { ApiError } from "./outbound";
-import { categories, categorySlugs, getAgent, health, listAgents, snapshotAgents, stats, timestamp, uptime, uptimeSummaries } from "./registry";
+import { categories, categorySlugs, getAgent, health, listAgents, registrySnapshot, stats, uptime } from "./registry";
 import { changeAgent, chat, checkAgent, flagAgent, preview, register, restoreAgent, reviewAgent, type Env } from "./writes";
 import { object } from "./cards";
 import { InvalidRequest, validateSubmission, type ValidationIssue } from "./submission";
@@ -124,13 +124,6 @@ function track(env: Env, ctx: ExecutionContext, endpoint: string, id?: string) {
   }).then(response => response.body?.cancel()).catch(() => {}));
 }
 
-async function snapshot(db: D1Database) {
-  const agents = await snapshotAgents(db);
-  return Response.json({ generated_at: timestamp(), total: agents.length, agents,
-    uptime: await uptimeSummaries(db, agents.map(agent => agent.id), 30),
-    stats: await stats(db), categories: await categories(db) }, { headers: { "cache-control": "no-store" } });
-}
-
 async function api(request: Request, url: URL, env: Env, ctx: ExecutionContext): Promise<Response> {
   const { DB: db } = env;
   const { pathname, searchParams } = url;
@@ -167,7 +160,9 @@ async function api(request: Request, url: URL, env: Env, ctx: ExecutionContext):
           conformance: searchParams.get("conformance") ?? undefined,
         }));
       }
-      case "/api/admin/snapshot": await admin(request, env); return snapshot(db);
+      case "/api/admin/snapshot":
+        await admin(request, env);
+        return Response.json(await registrySnapshot(db), { headers: { "cache-control": "no-store" } });
       case "/api/admin/flags": {
         await admin(request, env);
         const rows = await db.prepare(`SELECT f.*, a.name AS agent_name FROM agent_flags f

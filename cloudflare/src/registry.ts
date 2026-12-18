@@ -1,4 +1,4 @@
-import categoryDefinitions from "./contracts/categories.json";
+import categoryDefinitions from "./contracts/categories.json" with { type: "json" };
 
 export const visible = "(hidden = 0 AND (review_status IS NULL OR review_status NOT IN ('pending', 'unscored', 'rejected')))";
 const day = 86_400_000;
@@ -316,4 +316,16 @@ export async function stats(db: D1Database) {
     }>();
   return { ...overview!, health_percentage: overview!.total_agents ? overview!.healthy_agents / overview!.total_agents * 100 : 0,
     trending_skills: await skillCounts(db, 10), generated_at: naiveTime() };
+}
+
+export async function registrySnapshot(db: D1Database) {
+  const agents = await snapshotAgents(db);
+  return {
+    generated_at: timestamp(),
+    total: agents.length,
+    agents,
+    uptime: await uptimeSummaries(db, agents.map(agent => agent.id), 30),
+    stats: await stats(db),
+    categories: await categories(db),
+  };
 }
