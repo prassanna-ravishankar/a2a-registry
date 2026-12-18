@@ -85,3 +85,9 @@ Run `npm test` for synthetic D1 checks with mocked outbound calls. The hosted sh
 ### Local static site
 
 Install dependencies in both `website/` and `cloudflare/` with `npm ci`. From `cloudflare/`, run `npm run db:migrate` and seed the local contract agent as above, then `npm run build:website`. The build reads the local D1 binding directly with the same snapshot query as the admin API. Astro reads a temporary file and writes static assets to `cloudflare/.wrangler/site/`. A missing or malformed file fails the build. The regular website build retains its API source when no snapshot file is supplied.
+
+### Hello World demo
+
+From `cloudflare/`, run `npm exec -- wrangler dev --local --config wrangler.hello.jsonc --ip 127.0.0.1 --port 8788`. The demo serves `/health`, `/.well-known/agent-card.json` and JSON-RPC at `/`. The agent card advertises the configured `AGENT_URL`, which is loopback for local development. Set this to `https://hello.a2aregistry.org` in the hosted configuration.
+
+The SDK completes each task in the send response. Task history lives only for that request. The registry integration test sends a message through the actual SDK client with an in-process transport and checks the v0.3 compatibility handler separately.
