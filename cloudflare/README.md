@@ -8,7 +8,7 @@ npm run db:migrate
 npm test
 ```
 
-The baseline migration consolidates the 13 PostgreSQL migrations. It preserves primary keys, nullable fields and defaults, moderation revisions, foreign keys and cascade behavior. Writers supply UUIDs. The second migration provides the `agents.updated_at` trigger. Normalize imported timestamps to UTC with six fractional digits before insert. D1 stores JSON as text and PostgreSQL `INET` values as text. The uptime rollup arrives with the health worker.
+The baseline migration consolidates the 13 PostgreSQL migrations. It preserves primary keys, nullable fields and defaults, moderation revisions, foreign keys and cascade behavior. Writers supply UUIDs. The second migration provides the `agents.updated_at` trigger. Normalize imported timestamps to UTC with six fractional digits before insert. D1 stores JSON as text and PostgreSQL `INET` values as text. Migration 0003 backfills UTC daily uptime totals and maintains them through D1 triggers on inserts, corrections and deletes. Use INSERT or UPSERT on health checks because SQLite REPLACE can skip delete triggers.
 
 ## Registry contract
 
@@ -62,7 +62,7 @@ python3 contract/registry.py http://127.0.0.1:8767 \
 
 The API-only check covers the Worker routes and compares paths for origin-generated redirects and 404s. The stable fixture contains no imported production data. The seeded Miniflare suite exercises D1 values, the Python client's `limit=200` request, authenticated writes, moderation, flags, and HTTPS agent RPC. It mocks every third-party call.
 
-The API reads health history directly from D1 until the health worker adds its rollup. The D1 update trigger advances `updated_at` on ordinary updates and preserves a timestamp explicitly supplied by an importer. Admin review writes record the decision and update the agent in one D1 transaction.
+The uptime endpoint and snapshot combine daily totals with raw checks on the partial cutoff day. They use successful, timed checks for average latency and return up to 100 raw history points. The D1 update trigger advances `updated_at` on ordinary updates and preserves a timestamp explicitly supplied by an importer. Admin review writes record the decision and update the agent in one D1 transaction.
 
 Refresh the static contracts from the repository root with `uv run --project backend --locked python cloudflare/contract/export_backend.py`. The deployed Worker uses these OpenAPI, discovery, MCP metadata, category, probe-note, and Jev question exports alongside its live handlers. Full parity requires a common data watermark. SQLite LIKE folds ASCII case only. This affects search, author filters, and host duplicate matching. Count non-ASCII names, authors, and hosts in the import verification and compare those cases explicitly. The source only sorts skills by count, so compare tied skills separately. Snapshot responses are generated on demand using a single ranked agent selection and remain private.
 

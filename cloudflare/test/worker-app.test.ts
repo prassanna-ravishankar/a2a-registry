@@ -4,6 +4,7 @@ import { env } from "cloudflare:workers";
 import { applyD1Migrations, createExecutionContext } from "cloudflare:test";
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import worker from "../src";
+import { uptime, uptimeSummaries } from "../src/registry";
 import { agentUrl, guardedFetch } from "../src/outbound";
 import questions from "../src/contracts/jev-questions.json";
 
@@ -377,4 +378,31 @@ test("classifies the local workerd DNS exception without exposing its raw messag
   const result = await request("/api/agents/" + agentId + "/recheck", "POST");
   expect(result.status).toBe(200);
   expect(await result.json()).toMatchObject({ task_conformance: { category: "DNS", passed: false } });
+});
+
+test("combines daily uptime with a strict partial day and tracks late corrections", async () => {
+  await seed();
+  vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-03-03T12:00:00Z"));
+  const insert = (time: string, success: number, latency: number | null) =>
+    env.DB.prepare("INSERT INTO health_checks(agent_id,checked_at,success,response_time_ms) VALUES (?,?,?,?)")
+      .bind(agentId, time, success, latency);
+  await env.DB.batch([
+    insert("2026-03-01T12:00:00.000000Z", 1, 1500),
+    insert("2026-03-02T00:00:00.000000Z", 1, 10),
+    insert("2026-03-02T01:00:00.000000Z", 1, 20),
+    insert("2026-03-02T02:00:00.000000Z", 1, null),
+    insert("2026-03-02T03:00:00.000000Z", 0, 900),
+    insert("2026-03-01T12:00:00.000001Z", 1, 60),
+  ]);
+  const expected = { total_checks: 5, successful_checks: 4, uptime_percentage: 80, avg_response_time_ms: 30 };
+  expect(await uptime(env.DB, agentId, 2)).toMatchObject(expected);
+  expect((await uptimeSummaries(env.DB, [agentId], 2))[agentId]).toMatchObject(expected);
+  await env.DB.prepare("UPDATE health_checks SET checked_at = '2026-03-03T01:00:00.000000Z', success = 1 WHERE success = 0").run();
+  expect(await uptime(env.DB, agentId, 2)).toMatchObject({
+    total_checks: 5, successful_checks: 5, avg_response_time_ms: 248,
+  });
+  await env.DB.prepare("DELETE FROM health_checks WHERE response_time_ms = 900").run();
+  expect(await uptime(env.DB, agentId, 2)).toMatchObject({
+    total_checks: 4, successful_checks: 4, avg_response_time_ms: 30,
+  });
 });

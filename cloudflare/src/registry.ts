@@ -234,16 +234,34 @@ interface HealthPoint {
   response_time_ms: number | null; success: number; error_message: string | null;
 }
 
+// Keep the cutoff strictly exclusive, including microseconds. Only its
+// partial UTC day needs raw samples. Later days include checks through now.
+function uptimeCounts(filter: string, cutoff: string) {
+  return `SELECT agent_id, sum(checks) AS total_checks, sum(successes) AS successful_checks,
+      1.0 * sum(successes) / sum(checks) * 100 AS uptime_percentage,
+      coalesce(round(1.0 * sum(elapsed) / sum(timed)), 0) AS avg_response_time_ms,
+      (SELECT max(checked_at) FROM health_checks WHERE agent_id = parts.agent_id) AS last_check
+    FROM (
+      SELECT agent_id, checks, successes, timed, elapsed FROM uptime_daily
+      WHERE ${filter} AND day > substr(${cutoff}, 1, 10)
+      UNION ALL
+      SELECT agent_id, count(*), sum(success), count(latency), coalesce(sum(latency), 0)
+      FROM uptime_samples
+      WHERE ${filter} AND checked_at > ${cutoff}
+        AND checked_at < date(substr(${cutoff}, 1, 10), '+1 day')
+      GROUP BY agent_id
+    ) AS parts GROUP BY agent_id`;
+}
+
 export async function uptime(db: D1Database, id: string, period_days: number) {
   const cutoff = timeAgo(period_days);
-  const where = `WHERE agent_id = ?1 AND checked_at > ?2
-    AND EXISTS (SELECT 1 FROM agents WHERE id = ?1 AND ${visible})`;
-  const aggregate = db.prepare(`SELECT ${healthAggregate} FROM health_checks ${where}`).bind(id, cutoff);
+  const filter = `agent_id = ?1 AND EXISTS (SELECT 1 FROM agents WHERE id = ?1 AND ${visible})`;
+  const aggregate = db.prepare(uptimeCounts(filter, "?2")).bind(id, cutoff);
   const recent = db.prepare(`SELECT id, agent_id, checked_at, status_code, response_time_ms, success, error_message
-    FROM health_checks ${where} ORDER BY checked_at DESC, id DESC LIMIT 100`).bind(id, cutoff);
+    FROM health_checks WHERE ${filter} AND checked_at > ?2 ORDER BY checked_at DESC, id DESC LIMIT 100`).bind(id, cutoff);
   const result = await db.batch([aggregate, recent]);
   const row = result[0].results[0] as unknown as HealthAggregate;
-  if (!row.total_checks) return null;
+  if (!row?.total_checks) return null;
   const history = (result[1].results as unknown as HealthPoint[])
     .map(point => ({ ...point, checked_at: apiTime(point.checked_at), success: Boolean(point.success) }));
   return { agent_id: id, period_days, ...row, last_check: apiTime(row.last_check),
@@ -258,12 +276,9 @@ export async function uptimeSummaries(db: D1Database, ids: string[], period_days
   const statements = [];
   for (let offset = 0; offset < ids.length; offset += 50) {
     const batch = ids.slice(offset, offset + 50);
+    const idsFilter = `agent_id IN (${batch.map((_, index) => "?" + (index + 2)).join(",")})`;
     statements.push(db.prepare(`
-      WITH counts AS (
-        SELECT agent_id, ${healthAggregate} FROM health_checks
-        WHERE checked_at > ?1 AND agent_id IN (${batch.map((_, index) => "?" + (index + 2)).join(",")})
-        GROUP BY agent_id
-      )
+      WITH counts AS (${uptimeCounts(idsFilter, "?1")})
       SELECT counts.*, (SELECT json_group_array(json_object('checked_at', checked_at, 'success', success))
         FROM (SELECT checked_at, success FROM health_checks
           WHERE agent_id = counts.agent_id AND checked_at > ?1 ORDER BY checked_at DESC, id DESC LIMIT 100)
