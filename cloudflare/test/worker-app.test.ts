@@ -1,9 +1,10 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { env } from "cloudflare:workers";
-import { applyD1Migrations, createExecutionContext } from "cloudflare:test";
+import { applyD1Migrations, createExecutionContext, createMessageBatch, createScheduledController } from "cloudflare:test";
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import worker from "../src";
+import type { HealthJob } from "../src/health-worker";
 import { uptime, uptimeSummaries } from "../src/registry";
 import { agentUrl, guardedFetch } from "../src/outbound";
 import questions from "../src/contracts/jev-questions.json";
@@ -405,4 +406,106 @@ test("combines daily uptime with a strict partial day and tracks late correction
   expect(await uptime(env.DB, agentId, 2)).toMatchObject({
     total_checks: 4, successful_checks: 4, avg_response_time_ms: 30,
   });
+});
+
+async function scheduledJobs(cron: string, scheduledTime: number) {
+  const jobs: HealthJob[] = [];
+  const sendBatch = vi.fn(async (messages: MessageSendRequest<HealthJob>[]) => {
+    jobs.push(...messages.map(message => message.body));
+  });
+  await worker.scheduled(createScheduledController({ cron, scheduledTime }),
+    { ...binding, HEALTH_QUEUE: { sendBatch } as unknown as Queue<HealthJob> });
+  return jobs;
+}
+
+async function deliver(job: HealthJob, bindings = { DB: env.DB }) {
+  await worker.queue(createMessageBatch("local-health", [{
+    id: crypto.randomUUID(), timestamp: Date.now(), attempts: 1, body: job,
+  }]), bindings);
+}
+
+test("scheduled card checks preserve public health, detect conformance separately and deduplicate replay", async () => {
+  await seed();
+  await seed(otherId, "http://legacy.example/card", "http://legacy.example/");
+  const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async input =>
+    Response.json(String(input) === uri ? card : {}));
+  const scheduledTime = Date.now() - 1_000;
+  const [job] = await scheduledJobs("*/30 * * * *", scheduledTime);
+  expect(job.ids).toEqual([agentId, otherId]);
+  await deliver(job);
+  await deliver(job);
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect((await env.DB.prepare("SELECT conformance FROM agents ORDER BY id").all()).results)
+    .toEqual([{ conformance: 1 }, { conformance: 0 }]);
+  expect(await env.DB.prepare("SELECT count(*) n FROM agent_health_24h WHERE uptime = 100").first()).toEqual({ n: 2 });
+  await env.DB.prepare("INSERT INTO health_checks(agent_id,success,source) VALUES (?,0,'chat')").bind(agentId).run();
+  expect(await env.DB.prepare("SELECT count(*) n FROM agent_health_24h").first()).toEqual({ n: 1 });
+  expect(await (await request(`/api/agents/${agentId}`)).json()).toMatchObject({ uptime_percentage: 50 });
+});
+
+test("card failures stay isolated and HTTP downgrade redirects stop before the second hop", async () => {
+  await seed();
+  await seed(otherId, "https://other.example/card");
+  const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async input =>
+    String(input) === uri ? Response.redirect("http://legacy.example/card") : new Response("<html/>"));
+  await deliver({ kind: "cards", ids: [agentId, otherId], scheduledTime: Date.now() - 1000 });
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect((await env.DB.prepare("SELECT status_code, success FROM health_checks ORDER BY agent_id").all()).results)
+    .toEqual([{ status_code: null, success: 0 }, { status_code: 200, success: 0 }]);
+});
+
+test("daily task probes respect HTTPS, prior results and human-authored notes", async () => {
+  await seed();
+  await seed(otherId, "http://legacy.example/card", "http://legacy.example/");
+  await env.DB.prepare("UPDATE agents SET maintainer_notes = 'Personal note'").run();
+  const fetch = mockOutbound();
+  const jobs = await scheduledJobs("15 0 * * *", Date.now() - 1000);
+  const job = jobs.find(job => job.kind === "tasks")!;
+  await deliver(job);
+  await deliver(job);
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect((await env.DB.prepare("SELECT task_conformance_category, maintainer_notes FROM agents ORDER BY id").all()).results)
+    .toEqual([{ task_conformance_category: "WORKING", maintainer_notes: "Personal note" },
+      { task_conformance_category: null, maintainer_notes: "Personal note" }]);
+});
+
+test("maintenance respects recovery, removes expired history and retries dead agents at midnight", async () => {
+  await seed();
+  await seed(otherId, "https://other.example/card");
+  const now = Date.parse("2026-03-10T12:00:00Z");
+  vi.spyOn(Date, "now").mockReturnValue(now);
+  for (const id of [agentId, otherId]) {
+    const times = [91, 6.5, 5, 4, 3, 1, .9, .8, .7, .6, .5];
+    await env.DB.batch(times.map(days => env.DB.prepare(
+      "INSERT INTO health_checks(agent_id,checked_at,success) VALUES (?,?,0)")
+      .bind(id, new Date(now - days * 86_400_000).toISOString())));
+  }
+  expect(await scheduledJobs("*/30 * * * *", now)).toEqual([]);
+  expect((await scheduledJobs("*/30 * * * *", now - 43_200_000))[0].ids).toEqual([agentId, otherId]);
+  await env.DB.prepare("INSERT INTO health_checks(agent_id,success,source,checked_at) VALUES (?,1,'admin',?)")
+    .bind(otherId, new Date(now).toISOString()).run();
+  await deliver({ kind: "maintenance", scheduledTime: now, ids: [] });
+  expect((await env.DB.prepare("SELECT hidden FROM agents ORDER BY id").all()).results)
+    .toEqual([{ hidden: 1 }, { hidden: 0 }]);
+  expect(await env.DB.prepare("SELECT count(*) n FROM health_checks").first()).toEqual({ n: 21 });
+});
+
+test("first scheduled review flags existing listings and preserves omitted metadata", async () => {
+  await seed();
+  await env.DB.prepare("UPDATE agents SET icon_url = 'https://agent.example/old.png'").run();
+  mockOutbound({ score: .88 });
+  await deliver({ kind: "cards", ids: [agentId], scheduledTime: Date.now() - 1000 }, binding);
+  expect(await env.DB.prepare("SELECT review_status, author, icon_url, review_revision FROM agents").first())
+    .toEqual({ review_status: "flagged", author: "Original Author", icon_url: "https://agent.example/old.png", review_revision: 1 });
+});
+
+test("in-flight card checks cannot overwrite a listing moved to a new endpoint", async () => {
+  await seed();
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+    await env.DB.prepare("UPDATE agents SET well_known_uri = 'https://moved.example/card', review_revision = 1").run();
+    return Response.json({});
+  });
+  await deliver({ kind: "cards", ids: [agentId], scheduledTime: Date.now() - 1000 });
+  expect(await env.DB.prepare("SELECT count(*) n FROM health_checks").first()).toEqual({ n: 0 });
+  expect(await env.DB.prepare("SELECT conformance FROM agents").first()).toEqual({ conformance: 1 });
 });

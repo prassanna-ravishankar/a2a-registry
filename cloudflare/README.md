@@ -71,3 +71,13 @@ The API uses `ADMIN_API_KEY`, `JEV_API_KEY`, and optional `POSTHOG_API_KEY` Work
 Task probes follow same-origin HTTPS 307 and 308 responses with the original POST. User chat and other POST redirects stop at the redirect response. The probe maps Cloudflare's documented DNS and prohibited-address diagnostics to the registry categories. Verify any opaque runtime refusal in the hosted shadow. [Cloudflare debug headers](https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-error-headers/) · [Cloudflare prohibited IP error](https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-1xxx-errors/error-1002/)
 
 Regenerate the synthetic card's reference review hash from the repository root with `uv run --project backend --locked python cloudflare/contract/fingerprint_fixture.py`. The Worker test compares with that Python hash and covers integral floats, wide integers, high-precision decimals, and Unicode keys.
+
+### Scheduled health checks
+
+The local Wrangler configuration binds the Worker to the same queue as producer and consumer. Every 30 minutes the scheduler sends groups of up to 25 IDs. Each message resolves current listings from D1, checks at most six cards concurrently and commits the results in a single batch. Midnight UTC includes agents that failed at least five times without a success in the past day. Replayed messages skip recorded samples, and expired card jobs yield to the next half-hour slot.
+
+A JSON object served with a JSON media type counts as reachable. Strict conformance is measured separately. Only HTTPS cards qualify for a metadata review. Background classification requires the Jev binding and observes the six-hour rescore cooldown. An existing public listing flagged on its first score stays visible. The 00:15 UTC schedule sends due HTTPS task probes and queues maintenance for week-long failures, 90-day history retention and expired rate counters. Scheduled task evidence uses its UTC slot so delivery latency does not skip the following day.
+
+Migration 0004 adds a 24-hour cache for agent ranking. Checks from chat and administrative restores invalidate the cache. Once its oldest sample ages out, reads use indexed history until the next health batch refreshes it.
+
+Run `npm test` for synthetic D1 checks with mocked outbound calls. The hosted shadow still needs its own queue, D1 binding and credentials. Keep scheduled triggers off during the shadow comparison to avoid duplicate third-party probes and preserve the common data watermark.

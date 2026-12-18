@@ -118,12 +118,14 @@ export function publicAgent(row: AgentRow) {
   };
 }
 
-const last24 = "strftime('%Y-%m-%dT%H:%M:%f000Z','now','-24 hours')";
+export const last24 = "strftime('%Y-%m-%dT%H:%M:%f000Z','now','-24 hours')";
 const currentChecks = `agent_id = a.id AND checked_at > ${last24}`;
 const latest = `(SELECT success FROM health_checks WHERE ${currentChecks} ORDER BY checked_at DESC, id DESC LIMIT 1)`;
 const healthColumns = `
-  (SELECT coalesce(avg(success) * 100, 0) FROM health_checks WHERE ${currentChecks}) AS uptime_percentage,
-  (SELECT coalesce(round(avg(response_time_ms)), 0) FROM health_checks WHERE ${currentChecks} AND success = 1) AS avg_response_time_ms,
+  coalesce((SELECT uptime FROM agent_health_24h WHERE agent_id = a.id AND oldest > ${last24}),
+    (SELECT avg(success) * 100 FROM health_checks WHERE ${currentChecks}), 0) AS uptime_percentage,
+  coalesce((SELECT latency FROM agent_health_24h WHERE agent_id = a.id AND oldest > ${last24}),
+    (SELECT round(avg(response_time_ms)) FROM health_checks WHERE ${currentChecks} AND success = 1), 0) AS avg_response_time_ms,
   (SELECT max(checked_at) FROM health_checks WHERE ${currentChecks}) AS last_health_check,
   ${latest} AS is_healthy`;
 const ranked = `CASE WHEN substr(a.maintainer_notes, 1, 16) = 'Verified working' THEN 0 ELSE 1 END,

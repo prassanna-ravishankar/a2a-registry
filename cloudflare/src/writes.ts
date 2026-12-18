@@ -2,7 +2,7 @@ import { Role, TaskState, type Part } from "@a2a-js/sdk";
 import { AgentNetworkError, ApiError, agentUrl, fetchCard, plainHttp, sendAgentMessage, type Card } from "./outbound";
 import { clientKey, jevLimits, meter, meterClient, recheck, refresh, registration } from "./limits";
 import { assess, held } from "./moderation";
-import { capabilities, getAgent, skill, timestamp, visible, type AgentRow } from "./registry";
+import { capabilities, getAgent, publicAgent, skill, timestamp, visible, type AgentRow } from "./registry";
 import { normalizeCard, object, validateCard } from "./cards";
 import probeNotes from "./contracts/probe-notes.json";
 
@@ -109,6 +109,48 @@ function cardColumns(record: ReturnType<typeof cardRecord>) {
   };
 }
 
+// A background check can refresh declared metadata, never registry ownership.
+// A missing field on a partial live card must not replace a stored value.
+export async function scheduledReview(env: Env, row: AgentRow, raw: Card, conforming: boolean) {
+  if (!env.JEV_API_KEY || row.review_status === "rejected") return;
+  if (row.review_status !== "unscored" && row.jev_checked_at &&
+      Date.now() - Date.parse(row.jev_checked_at) < 6 * 3_600_000) return;
+
+  const stored = publicAgent(row);
+  const candidate: Card = { ...stored };
+  if (conforming) {
+    const live = normalizeCard(raw);
+    for (const key of ["name", "version", "description", "url", "protocolVersion", "documentationUrl", "iconUrl"]) {
+      if (key === "version" && !raw.version) continue;
+      const value = live[key];
+      if (typeof value === "string" && value.trim() && !(key === "protocolVersion" && value === "unknown"))
+        candidate[key] = value;
+    }
+    for (const key of ["provider", "securitySchemes", "capabilities"]) {
+      const value = live[key];
+      if (value && typeof value === "object" && !Array.isArray(value)) candidate[key] = value;
+    }
+    for (const key of ["security", "skills", "defaultInputModes", "defaultOutputModes"]) {
+      if (Array.isArray(live[key])) candidate[key] = live[key];
+    }
+    if (typeof live.supportsAuthenticatedExtendedCard === "boolean")
+      candidate.supportsAuthenticatedExtendedCard = live.supportsAuthenticatedExtendedCard;
+  }
+  const record = cardRecord(candidate, row.well_known_uri, row.author);
+  record.author = row.author;
+  const review = await assess(env.DB, env.JEV_API_KEY, record, raw, row);
+  if (!review) return;
+  const scored = "jev_card_sha256" in review;
+  if (row.jev_card_sha256 === null && row.review_status === null) {
+    if (!scored) return;
+    if (review.review_status === "pending") review.review_status = "flagged";
+  }
+  const changes = { ...(scored && conforming ? cardColumns(record) : {}), ...review };
+  return env.DB.prepare(`UPDATE agents SET ${Object.keys(changes).map(name => name + " = ?").join(", ")}
+    WHERE id = ? AND hidden = 0 AND review_revision = ? AND well_known_uri = ?`)
+    .bind(...Object.values(changes), row.id, row.review_revision, row.well_known_uri);
+}
+
 async function submittedCard(uri: string) {
   try {
     const card = normalizeCard(await fetchCard(uri, AbortSignal.timeout(20_000)));
@@ -120,7 +162,7 @@ async function submittedCard(uri: string) {
   }
 }
 
-async function runProbe(uri: string) {
+export async function runProbe(uri: string) {
   const start = Date.now(), signal = AbortSignal.timeout(25_000);
   let category: keyof typeof probeNotes = "WORKING";
   try {
@@ -339,16 +381,22 @@ export async function checkAgent(db: D1Database, request: Request, id: string) {
   if (!row) throw missingAgent();
   await meter(db, recheck(id), 1);
   const result = await runProbe(row.well_known_uri);
+  await probeUpdate(db, row, result).run();
+  const { note, ...task_conformance } = result;
+  return Response.json({ id, task_conformance, note });
+}
+
+export function probeUpdate(db: D1Database, row: AgentRow, result: Awaited<ReturnType<typeof runProbe>>, scheduledAt?: string) {
   const columns = probeColumns(result);
+  // Use the daily slot so normal queue latency never skips the next day.
+  if (scheduledAt && columns.task_conformance_checked_at) columns.task_conformance_checked_at = scheduledAt;
   const current = row.maintainer_notes?.trim();
   const recovery = !!current && (Object.values(probeNotes).includes(current) ||
     current === "Agent's gRPC/protobuf response includes a field not defined in the A2A schema. Align response with the latest A2A spec.");
-  await db.prepare(`UPDATE agents SET ${Object.keys(columns).map(key => key + " = ?").join(", ")},
+  return db.prepare(`UPDATE agents SET ${Object.keys(columns).map(key => key + " = ?").join(", ")},
     maintainer_notes = CASE WHEN ? AND maintainer_notes IS ? THEN ? ELSE maintainer_notes END
-    WHERE id = ? AND review_revision = ?`)
-    .bind(...Object.values(columns), Number(recovery), row.maintainer_notes, result.note, id, row.review_revision).run();
-  const { note, ...task_conformance } = result;
-  return Response.json({ id, task_conformance, note });
+    WHERE id = ? AND review_revision = ? AND hidden = 0 AND task_conformance_checked_at IS ?`)
+    .bind(...Object.values(columns), Number(recovery), row.maintainer_notes, result.note, row.id, row.review_revision, row.task_conformance_checked_at);
 }
 
 function partsText(parts: Part[] = []) {

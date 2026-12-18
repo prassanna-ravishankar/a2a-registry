@@ -1,3 +1,4 @@
+import { scheduled, queue, type HealthJob } from "./health-worker";
 import { mcp } from "./mcp";
 import { ApiError } from "./outbound";
 import { categories, categorySlugs, getAgent, health, listAgents, snapshotAgents, stats, timestamp, uptime, uptimeSummaries } from "./registry";
@@ -269,6 +270,8 @@ function preflight(request: Request, origin: string) {
 }
 
 export default {
+  scheduled,
+  queue,
   async fetch(request: Request, env: Env, ctx: ExecutionContext) {
     const url = new URL(request.url);
     const origin = request.headers.get("origin");
@@ -294,4 +297,4 @@ export default {
     }
     return response;
   },
-} satisfies ExportedHandler<Env>;
+} satisfies ExportedHandler<Env & { HEALTH_QUEUE: Queue<HealthJob> }, HealthJob>;
