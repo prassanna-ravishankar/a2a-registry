@@ -1,3 +1,4 @@
+import { adminAsset, requireAccess } from "./access";
 import { scheduled, queue, type HealthJob } from "./health-worker";
 import { mcp } from "./mcp";
 import { ApiError } from "./outbound";
@@ -91,6 +92,7 @@ function queryBool(params: URLSearchParams, key: string) {
 async function admin(request: Request, env: Env) {
   const key = request.headers.get("X-Admin-Key");
   if (!env.ADMIN_API_KEY || !key) throw new ApiError(403, "Forbidden");
+  await requireAccess(request, env);
   const encoder = new TextEncoder();
   const [expected, supplied] = await Promise.all([env.ADMIN_API_KEY, key].map(value =>
     crypto.subtle.digest("SHA-256", encoder.encode(value))));
@@ -134,7 +136,18 @@ async function api(request: Request, url: URL, env: Env, ctx: ExecutionContext):
   if (pathname === "/mcp/") return mcp(request, db);
   if (pathname === "/.well-known/ai-plugin.json" && method === "GET") return Response.json(discovery.plugin);
   if (pathname === "/llms.txt" && method === "GET") return new Response(discovery.llms);
-  if (!pathname.startsWith("/api/")) return env.ASSETS ? env.ASSETS.fetch(request) : new Response("Not Found", { status: 404 });
+  if (!pathname.startsWith("/api/")) {
+    if (!env.ASSETS) return new Response("Not Found", { status: 404 });
+    if (pathname === "/agents" || pathname === "/agents/") return new Response(null, {
+      status: 301, headers: { location: "/" },
+    });
+    if (!adminAsset(pathname)) return env.ASSETS.fetch(request);
+    await requireAccess(request, env);
+    const asset = await env.ASSETS.fetch(request);
+    const response = new Response(asset.body, asset);
+    response.headers.set("cache-control", "private, no-store");
+    return response;
+  }
 
   if (method === "GET") {
     switch (pathname) {
@@ -284,6 +297,8 @@ export default {
         response = Response.json({ detail: "Internal server error" }, { status: 500 });
       }
     }
+    if (response.ok && url.pathname.startsWith("/api/") && request.headers.has("X-Admin-Key"))
+      response.headers.set("cache-control", "no-store");
     if (origin && corsOrigins.has(origin) && url.pathname.startsWith("/api/")) {
       response = new Response(response.body, response);
       response.headers.set("access-control-allow-origin", origin);

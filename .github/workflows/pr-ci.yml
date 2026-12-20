@@ -119,10 +119,14 @@ jobs:
       - run: npm run db:migrate
       - name: Seed one public agent for the contract
         run: npm exec -- wrangler d1 execute DB --local --file contract/local-agent.sql
+      - name: Build static assets from synthetic D1
+        run: |
+          npm ci --prefix ../website
+          npm run build:website
       - name: Compare local Worker with the GKE contract
         run: |
           worker_log=$(mktemp)
-          npm exec -- wrangler dev --local --ip 127.0.0.1 --port 8767 > "$worker_log" 2>&1 &
+          npm exec -- wrangler dev --local --config wrangler.site.jsonc --ip 127.0.0.1 --port 8767 > "$worker_log" 2>&1 &
           worker_pid=$!
           trap 'kill "$worker_pid" 2>/dev/null || true; cat "$worker_log"' EXIT
           base=http://127.0.0.1:8767
@@ -132,4 +136,5 @@ jobs:
             fi
             sleep 1
           done
+          node scripts/check-site.mjs "$base"
           python3 contract/registry.py "$base" --api-only --stable --against contract/gke-stable.json

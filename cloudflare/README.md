@@ -122,3 +122,11 @@ uv run --locked --project backend python cloudflare/scripts/reverse_rehearsal.py
 ```
 
 The rehearsal creates a fresh PostgreSQL schema inside a transaction, loads the baseline and replays new registrations, listing updates, flags and moderation actions. It checks typed results, reports the next minimum sequence IDs and always rolls back. PostgreSQL generates `updated_at` on update. Hard deletions, edits to append-only records, schema drift and incompatible column values block the rehearsal. Before a live rollback, independently verify that the old PostgreSQL baseline is still frozen, including sequence positions. Health samples and transient rate counters stay outside this reverse delta.
+
+### Combined site and admin checks
+
+After building the local D1 website, run `npx wrangler dev --local --config wrangler.site.jsonc --ip 127.0.0.1 --port 8767`. In another shell under `cloudflare/`, run `node scripts/check-site.mjs http://127.0.0.1:8767`. PR CI uses the synthetic contract seed and exercises the same combined Worker. The site configuration binds the local D1 database and the generated asset directory. Run the Worker first on every request so static HTML never skips the admin gate. [Cloudflare static asset routing](https://developers.cloudflare.com/workers/static-assets/binding/)
+
+For a hosted setup, configure Cloudflare Access for the dashboard, its `/assets/Admin.*.js` entry chunk and the admin API. Set `ACCESS_TEAM_DOMAIN` to the HTTPS team origin without a trailing slash and `ACCESS_AUD` to the application audience. The Worker checks the signed Access assertion, issuer, expiration and audience. Missing settings deny access. Privileged API operations additionally require `X-Admin-Key` matching the Worker secret `ADMIN_API_KEY`. [Cloudflare Access JWT validation](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/validating-json/)
+
+Before switching operator automation, verify the approved Access service-token flow also covers PUT and DELETE on agent records and PATCH on agent notes, while keeping public GETs available. The local CI rehearsal requires no account credentials. A production rollout also needs a private D1 build source, verified asset upload and the hosted account bindings.

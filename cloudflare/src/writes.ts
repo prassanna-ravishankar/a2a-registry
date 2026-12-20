@@ -1,3 +1,4 @@
+import type { AccessConfig } from "./access";
 import { Role, TaskState, type Part } from "@a2a-js/sdk";
 import { AgentNetworkError, ApiError, agentUrl, fetchCard, plainHttp, sendAgentMessage, type Card } from "./outbound";
 import { clientKey, jevLimits, meter, meterClient, recheck, refresh, registration } from "./limits";
@@ -6,7 +7,7 @@ import { capabilities, getAgent, publicAgent, skill, timestamp, visible, type Ag
 import { normalizeCard, object, validateCard } from "./cards";
 import probeNotes from "./contracts/probe-notes.json";
 
-export interface Env {
+export interface Env extends AccessConfig {
   DB: D1Database;
   ADMIN_API_KEY?: string;
   JEV_API_KEY?: string;

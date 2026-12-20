@@ -1,3 +1,4 @@
+import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { env } from "cloudflare:workers";
@@ -21,9 +22,10 @@ const card = {
   provider: { organization: "Original Author" },
 };
 
-const binding = { DB: env.DB, ADMIN_API_KEY: "test-admin", JEV_API_KEY: "mock-jev" };
+const access = { ACCESS_TEAM_DOMAIN: "https://test.cloudflareaccess.com", ACCESS_AUD: "registry-admin" };
+const binding = { DB: env.DB, ADMIN_API_KEY: "test-admin", JEV_API_KEY: "mock-jev", ...access };
 const ctx = createExecutionContext();
-const admin = { "X-Admin-Key": "test-admin" };
+const admin = { "X-Admin-Key": "test-admin", "Cf-Access-Jwt-Assertion": "" };
 
 function request(path: string, method = "GET", body?: unknown, headers = {}) {
   return worker.fetch(new Request("https://registry.example" + path, {
@@ -69,6 +71,18 @@ function mockOutbound(opts: { score?: number; cardUrl?: string; downgrade?: bool
 
 beforeAll(async () => {
   await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
+  const { publicKey, privateKey } = await generateKeyPair("RS256");
+  const key = { ...await exportJWK(publicKey), kid: "local" };
+  admin["Cf-Access-Jwt-Assertion"] = await new SignJWT({})
+    .setProtectedHeader({ alg: "RS256", kid: key.kid }).setIssuer(access.ACCESS_TEAM_DOMAIN)
+    .setAudience(access.ACCESS_AUD).setExpirationTime("10m").sign(privateKey);
+  const certs = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ keys: [key] }));
+  try {
+    expect((await request("/api/admin/flags", "GET", undefined, admin)).status).toBe(200);
+    expect(String(certs.mock.calls[0][0])).toBe(access.ACCESS_TEAM_DOMAIN + "/cdn-cgi/access/certs");
+  } finally {
+    certs.mockRestore();
+  }
 });
 
 beforeEach(async () => {
@@ -508,4 +522,34 @@ test("in-flight card checks cannot overwrite a listing moved to a new endpoint",
   await deliver({ kind: "cards", ids: [agentId], scheduledTime: Date.now() - 1000 });
   expect(await env.DB.prepare("SELECT count(*) n FROM health_checks").first()).toEqual({ n: 0 });
   expect(await env.DB.prepare("SELECT conformance FROM agents").first()).toEqual({ conformance: 1 });
+});
+
+test("requires a valid Access assertion for dashboard assets and privileged methods", async () => {
+  const fetch = vi.fn(async () => new Response("private"));
+  const assets = { ...binding, ASSETS: { fetch } as unknown as Fetcher };
+  for (const path of ["/admin", "/admin/", "/admin/index.html", "/%61dmin", "/assets/Admin.abc.js"]) {
+    const target = new Request("https://registry.example" + path);
+    expect((await worker.fetch(target, assets, ctx)).status).toBe(403);
+  }
+  expect(fetch).not.toHaveBeenCalled();
+  const asserted = { "Cf-Access-Jwt-Assertion": admin["Cf-Access-Jwt-Assertion"] };
+  const page = await worker.fetch(new Request("https://registry.example/admin/", { headers: asserted }), assets, ctx);
+  expect(page.status).toBe(200);
+  expect(page.headers.get("cache-control")).toBe("private, no-store");
+  expect((await request("/api/admin/flags", "GET", undefined, asserted)).status).toBe(403);
+  const wrongSignature = await new SignJWT({}).setProtectedHeader({ alg: "RS256", kid: "local" })
+    .setIssuer(access.ACCESS_TEAM_DOMAIN).setAudience(access.ACCESS_AUD).setExpirationTime("10m")
+    .sign((await generateKeyPair("RS256")).privateKey);
+  for (const invalid of ["malformed", wrongSignature]) {
+    const headers = { ...admin, "Cf-Access-Jwt-Assertion": invalid };
+    expect((await request("/api/admin/flags", "GET", undefined, headers)).status).toBe(403);
+  }
+  for (const overrides of [{ ACCESS_AUD: "" }, { ACCESS_AUD: "other" }, { ACCESS_TEAM_DOMAIN: undefined }]) {
+    const target = new Request("https://registry.example/api/admin/snapshot", { headers: admin });
+    expect((await worker.fetch(target, { ...binding, ...overrides }, ctx)).status).toBe(403);
+  }
+  for (const method of ["PUT", "DELETE", "PATCH"]) {
+    const path = "/api/agents/" + agentId + (method === "PATCH" ? "/notes" : "");
+    expect((await request(path, method, {}, { "X-Admin-Key": "test-admin" })).status).toBe(403);
+  }
 });
