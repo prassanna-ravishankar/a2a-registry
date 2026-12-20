@@ -161,3 +161,18 @@ python3 scripts/full_transfer.py NEW_DIRECTORY --verify-export PRIVATE/readback.
 ```
 
 For an approved hosted readback use `--remote` in place of `--local`. Verification restores the data-only statements into a temporary local database, checks foreign keys, and compares all four digests and counts. Check the target has no leftover `_registry_load_parts` table. An existing local SQLite readback can be checked with `--verify PRIVATE/readback.sqlite`. A successful transfer confirms a single source watermark. Keep rollback evidence until the warm period ends.
+
+### Reconcile the frozen source after a warm load
+
+Keep D1 private and stop all destination writers, including scheduled and queued work. Verify the four-table readback against the warm manifest and confirm migrations 0001 through 0004 are applied. Check that neither `_stage` nor `_registry_load_parts` exists. Freeze PostgreSQL writers, drain in-flight transactions and capture another complete source stream as above. Keep both snapshots and the rollback evidence in private storage.
+
+```sh
+python3 scripts/full_transfer.py WARM --verify-export PRIVATE/warm-readback.sql
+python3 scripts/final_delta.py WARM FROZEN DELTA
+```
+
+`WARM` is the prepared full transfer directory. `FROZEN` holds either four gzip streams plus their manifest or a prepared snapshot. Use a later timezone-aware ISO timestamp as its watermark. Supply a fresh `DELTA` path and enough private scratch space alongside it for two SQLite copies. Preparation compares every field by primary key, including removed history, then rehearses all SQL on a disposable warm copy and verifies the four resulting digests. The manifest records baseline proofs, final proofs, per-table change counts and ordered chunks. Transient rate counters are outside both snapshots.
+
+Review removal and update counts before importing. Keep traffic off D1 throughout, since intermediate chunks can contain staged agents and missing children. Verify chunk hashes and apply once in manifest order. No chunks means no changes. On any uncertain write, keep the source frozen and inspect destination state before continuing. Never restart from chunk zero against a partially changed database. Recover a verified warm copy in a fresh private destination if the checkpoint is uncertain.
+
+Repeat the four-table export to a fresh file and run `python3 scripts/full_transfer.py DELTA --verify-export PRIVATE/final-readback.sql`. Require matching counts and digests, clean foreign keys, no staging tables and separate uptime aggregate checks before handoff.
