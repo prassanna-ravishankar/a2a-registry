@@ -91,3 +91,23 @@ Install dependencies in both `website/` and `cloudflare/` with `npm ci`. From `c
 From `cloudflare/`, run `npm exec -- wrangler dev --local --config wrangler.hello.jsonc --ip 127.0.0.1 --port 8788`. The demo serves `/health`, `/.well-known/agent-card.json` and JSON-RPC at `/`. The agent card advertises the configured `AGENT_URL`, which is loopback for local development. Set this to `https://hello.a2aregistry.org` in the hosted configuration.
 
 The SDK completes each task in the send response. Task history lives only for that request. The registry integration test sends a message through the actual SDK client with an in-process transport and checks the v0.3 compatibility handler separately.
+
+### Private shadow rehearsal
+
+`wrangler.shadow.jsonc` declares a private Worker with D1 as its only binding. It allows registry reads, browser preflight and MCP. It has no scheduled events, telemetry keys, administration or public hostname. Use a separate local state directory for each rehearsal. From `cloudflare/`:
+
+```sh
+npx wrangler d1 migrations apply DB --local --config wrangler.shadow.jsonc --persist-to .wrangler/stable
+npx wrangler d1 execute DB --local --config wrangler.shadow.jsonc --persist-to .wrangler/stable --file contract/local-agent.sql
+npx wrangler dev --local --config wrangler.shadow.jsonc --persist-to .wrangler/stable --ip 127.0.0.1 --port 18767
+```
+
+Compare from a second shell using `python3 contract/registry.py http://127.0.0.1:18767 --api-only --stable --against contract/gke-stable.json`.
+
+The PostgreSQL rehearsal tests use a disposable database supplied through `TEST_DATABASE_URL`. Run `uv run --locked --project backend python cloudflare/scripts/test_shadow.py` from the repository root. Tests create and remove a private test schema, apply all source migrations and verify a re-import using the D1 schema.
+
+The separate read-only source tool takes `REGISTRY_SOURCE_DSN` from the process environment. Run `uv run --locked --project backend python cloudflare/scripts/shadow.py --preflight` for aggregate counts. No source values or IDs appear in the report. Field counts overlap when the same agent triggers multiple checks. The scan is conservative. Matches need review and clean results still require review before a hosted load.
+
+After approval, `--output /private/new-directory` creates a local SQLite copy, manifest and ordered SQL files for an empty shadow. It rejects flagged listings by default. Explicit `--quarantine` skips each entire flagged listing and its health checks, recording the parity gap in the manifest. The same read-only repeatable-read transaction selects both tables at one watermark. Counts and SHA-256 digests cover rows ordered by primary key, with sorted JSON keys and UTC timestamps at microsecond precision. Import SQL files in lexical order into a fresh migrated D1. A failed import requires fresh state before retry.
+
+The projection contains public listing fields listed in `COLUMNS` and 90 days of health samples. Held and hidden agents, private notes, security definitions, raw errors, flags, moderation decisions and rate counters remain outside the projection. A shadow is never a full backup or a cutover source. Compare projected rows only. Production transfer requires separate approval for private operational records, a full archive, a frozen source delta and a rehearsed rollback.
