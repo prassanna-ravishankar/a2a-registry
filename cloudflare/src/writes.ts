@@ -9,7 +9,7 @@ import probeNotes from "./contracts/probe-notes.json";
 
 export interface Env extends AccessConfig {
   DB: D1Database;
-  ADMIN_API_KEY?: string;
+  ACCESS_OPERATOR_AUD?: string;
   JEV_API_KEY?: string;
   ASSETS?: Fetcher;
   POSTHOG_API_KEY?: string;

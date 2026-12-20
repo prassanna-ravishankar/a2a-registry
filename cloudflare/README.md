@@ -29,7 +29,7 @@ python3 cloudflare/contract/registry.py https://a2aregistry.org \
   --alias https://www.a2aregistry.org --out "$capture_dir/gke.json"
 ```
 
-The default sample exercises public API reads and calls every MCP tool. `--full` walks every public agent in created order and captures detail, health, and 30- and 90-day uptime responses. Use it on the source and target at the same data watermark. `--admin` includes authenticated snapshot, flag, and review reads on an HTTPS origin using `REGISTRY_CONTRACT_ADMIN_KEY`. Keep these files outside the repository. Run the target against the file with `--against`, using the same mode and alias coverage. The comparator reports changed field paths, preserves array ordering, and ignores JSON object key order. Live data and generated timestamps can differ between captures. The data PR will define the watermark and account for approved cutover differences.
+The default sample exercises public API reads and calls every MCP tool. `--full` walks every public agent in created order and captures detail, health, and 30- and 90-day uptime responses. Use it on the source and target at the same data watermark. On the legacy Google source only, `--admin` includes authenticated snapshot, flag, and review reads on an HTTPS origin using `REGISTRY_CONTRACT_ADMIN_KEY`. Keep these files outside the repository. Run the target against the file with `--against`, using the same mode and alias coverage. The comparator reports changed field paths, preserves array ordering, and ignores JSON object key order. Live data and generated timestamps can differ between captures. The data PR will define the watermark and account for approved cutover differences.
 
 The GKE run sends GET, OPTIONS and read-only MCP RPCs. Successful writes are covered by the isolated FastAPI tests in `backend/tests/test_endpoints.py`, `test_admin_restore.py`, `test_self_service_refresh.py`, and `test_review_visibility_db.py`. Port those cases alongside the Worker write endpoints.
 
@@ -66,7 +66,7 @@ The uptime endpoint and snapshot combine daily totals with raw checks on the par
 
 Refresh the static contracts from the repository root with `uv run --project backend --locked python cloudflare/contract/export_backend.py`. The deployed Worker uses these OpenAPI, discovery, MCP metadata, category, probe-note, and Jev question exports alongside its live handlers. Full parity requires a common data watermark. SQLite LIKE folds ASCII case only. This affects search, author filters, and host duplicate matching. Count non-ASCII names, authors, and hosts in the import verification and compare those cases explicitly. The source only sorts skills by count, so compare tied skills separately. Snapshot responses are generated on demand using a single ranked agent selection and remain private.
 
-The API uses `ADMIN_API_KEY`, `JEV_API_KEY`, and optional `POSTHOG_API_KEY` Worker bindings at runtime. Local integration tests supply synthetic values. The checked-in Wrangler target uses a local D1 placeholder. The first use of the Terraform-minted deploy credential is the authorized hosted shadow deployment and D1 import.
+The API uses `JEV_API_KEY` and optional `POSTHOG_API_KEY` Worker bindings at runtime. Local integration tests supply synthetic values. The checked-in Wrangler target uses a local D1 placeholder. The first use of the Terraform-minted deploy credential is the authorized hosted shadow deployment and D1 import.
 
 Task probes follow same-origin HTTPS 307 and 308 responses with the original POST. User chat and other POST redirects stop at the redirect response. The probe maps Cloudflare's documented DNS and prohibited-address diagnostics to the registry categories. Verify any opaque runtime refusal in the hosted shadow. [Cloudflare debug headers](https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-error-headers/) · [Cloudflare prohibited IP error](https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-1xxx-errors/error-1002/)
 
@@ -127,7 +127,7 @@ The rehearsal creates a fresh PostgreSQL schema inside a transaction, loads the 
 
 After building the local D1 website, run `npx wrangler dev --local --config wrangler.site.jsonc --ip 127.0.0.1 --port 8767`. In another shell under `cloudflare/`, run `node scripts/check-site.mjs http://127.0.0.1:8767`. PR CI uses the synthetic contract seed and exercises the same combined Worker. The site configuration binds the local D1 database and the generated asset directory. Run the Worker first on every request so static HTML never skips the admin gate. [Cloudflare static asset routing](https://developers.cloudflare.com/workers/static-assets/binding/)
 
-For a hosted setup, configure Cloudflare Access for the dashboard, its `/assets/Admin.*.js` entry chunk and the admin API. Set `ACCESS_TEAM_DOMAIN` to the HTTPS team origin without a trailing slash and `ACCESS_AUD` to the application audience. The Worker checks the signed Access assertion, issuer, expiration and audience. Missing settings deny access. Privileged API operations additionally require `X-Admin-Key` matching the Worker secret `ADMIN_API_KEY`. [Cloudflare Access JWT validation](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/validating-json/)
+For a hosted setup, configure Cloudflare Access for the dashboard, its `/assets/Admin.*.js` entry chunk and the admin API. Set `ACCESS_TEAM_DOMAIN` to the HTTPS team origin without a trailing slash and `ACCESS_AUD` to the application audience. The Worker checks the signed Access assertion, issuer, expiration and audience. Missing settings deny access. The separate reader verifies this assertion for each asset and flag read. The main Worker denies privileged API calls unless a distinct `ACCESS_OPERATOR_AUD` is configured and the assertion matches it. Mutations also require `X-Registry-Action: moderate` and reject foreign browser origins. Keep operator access unconfigured on the public deployment. The captured Google OpenAPI file and legacy automation still describe Google’s key-based endpoints. Replace those clients and publish the revised contract before retiring Google. [Cloudflare Access JWT validation](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/validating-json/)
 
 Before switching operator automation, verify the approved Access service-token flow also covers PUT and DELETE on agent records and PATCH on agent notes, while keeping public GETs available. The local CI rehearsal requires no account credentials. A production rollout also needs a private D1 build source, verified asset upload and the hosted account bindings.
 
@@ -189,6 +189,8 @@ VITE_REGISTRY_SNAPSHOT='20 Dec 2026, 12:16 UTC' ./node_modules/.bin/vite build -
 Deploy src/admin-reader.ts as a2a-registry-admin with the private D1 binding,
 ASSETS from .wrangler/admin, run_worker_first enabled, no public previews,
 no cron or queue, and the Access issuer and audience from the admin application.
-Use a dedicated ADMIN_API_KEY from the project vault.
-Never pass this key to the site build. Remove the snapshot reader and retire its key
-before enabling production administration. Keep the public site's anonymous GETs separate.
+The dashboard loads reports from the same origin after Access sign-in. It accepts
+only GETs for the UI, its scripts and styles, and /api/admin/flags. It has no
+operator audience, shared key, analytics, or mutation handlers. Keep the
+admin hostname protected by the single-owner Access application. Replace the
+snapshot label and data source together when switching to live reports.

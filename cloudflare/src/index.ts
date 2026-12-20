@@ -90,13 +90,16 @@ function queryBool(params: URLSearchParams, key: string) {
 }
 
 async function admin(request: Request, env: Env) {
-  const key = request.headers.get("X-Admin-Key");
-  if (!env.ADMIN_API_KEY || !key) throw new ApiError(403, "Forbidden");
-  await requireAccess(request, env);
-  const encoder = new TextEncoder();
-  const [expected, supplied] = await Promise.all([env.ADMIN_API_KEY, key].map(value =>
-    crypto.subtle.digest("SHA-256", encoder.encode(value))));
-  if (!crypto.subtle.timingSafeEqual(expected, supplied)) throw new ApiError(403, "Forbidden");
+  // The reader's Access session must never authorize operator endpoints.
+  const audience = env.ACCESS_OPERATOR_AUD;
+  if (!audience || audience === env.ACCESS_AUD) throw new ApiError(403, "Forbidden");
+  if (request.method !== "GET") {
+    const origin = request.headers.get("Origin");
+    if ((origin !== null && origin !== new URL(request.url).origin) ||
+        request.headers.get("X-Registry-Action") !== "moderate")
+      throw new ApiError(403, "Forbidden");
+  }
+  await requireAccess(request, { ACCESS_TEAM_DOMAIN: env.ACCESS_TEAM_DOMAIN, ACCESS_AUD: audience });
 }
 
 function readResult(value: unknown) {
@@ -297,7 +300,7 @@ export default {
         response = Response.json({ detail: "Internal server error" }, { status: 500 });
       }
     }
-    if (response.ok && url.pathname.startsWith("/api/") && request.headers.has("X-Admin-Key"))
+    if (response.ok && url.pathname.startsWith("/api/") && request.headers.has("Cf-Access-Jwt-Assertion"))
       response.headers.set("cache-control", "no-store");
     if (origin && corsOrigins.has(origin) && url.pathname.startsWith("/api/")) {
       response = new Response(response.body, response);

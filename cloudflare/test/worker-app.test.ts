@@ -23,9 +23,10 @@ const card = {
 };
 
 const access = { ACCESS_TEAM_DOMAIN: "https://test.cloudflareaccess.com", ACCESS_AUD: "registry-admin" };
-const binding = { DB: env.DB, ADMIN_API_KEY: "test-admin", JEV_API_KEY: "mock-jev", ...access };
+const binding = { DB: env.DB, ACCESS_OPERATOR_AUD: "operators", JEV_API_KEY: "mock-jev", ...access };
 const ctx = createExecutionContext();
-const admin = { "X-Admin-Key": "test-admin", "Cf-Access-Jwt-Assertion": "" };
+const viewer = { "Cf-Access-Jwt-Assertion": "" };
+const admin = { "X-Registry-Action": "moderate", "Cf-Access-Jwt-Assertion": "" };
 
 function request(path: string, method = "GET", body?: unknown, headers = {}) {
   return worker.fetch(new Request("https://registry.example" + path, {
@@ -74,6 +75,9 @@ beforeAll(async () => {
   const { publicKey, privateKey } = await generateKeyPair("RS256");
   const key = { ...await exportJWK(publicKey), kid: "local" };
   admin["Cf-Access-Jwt-Assertion"] = await new SignJWT({})
+    .setProtectedHeader({ alg: "RS256", kid: key.kid }).setIssuer(access.ACCESS_TEAM_DOMAIN)
+    .setAudience(binding.ACCESS_OPERATOR_AUD).setExpirationTime("10m").sign(privateKey);
+  viewer["Cf-Access-Jwt-Assertion"] = await new SignJWT({})
     .setProtectedHeader({ alg: "RS256", kid: key.kid }).setIssuer(access.ACCESS_TEAM_DOMAIN)
     .setAudience(access.ACCESS_AUD).setExpirationTime("10m").sign(privateKey);
   const certs = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ keys: [key] }));
@@ -532,19 +536,19 @@ test("requires a valid Access assertion for dashboard assets and privileged meth
     expect((await worker.fetch(target, assets, ctx)).status).toBe(403);
   }
   expect(fetch).not.toHaveBeenCalled();
-  const asserted = { "Cf-Access-Jwt-Assertion": admin["Cf-Access-Jwt-Assertion"] };
+  const asserted = viewer;
   const page = await worker.fetch(new Request("https://registry.example/admin/", { headers: asserted }), assets, ctx);
   expect(page.status).toBe(200);
   expect(page.headers.get("cache-control")).toBe("private, no-store");
   expect((await request("/api/admin/flags", "GET", undefined, asserted)).status).toBe(403);
   const wrongSignature = await new SignJWT({}).setProtectedHeader({ alg: "RS256", kid: "local" })
-    .setIssuer(access.ACCESS_TEAM_DOMAIN).setAudience(access.ACCESS_AUD).setExpirationTime("10m")
+    .setIssuer(access.ACCESS_TEAM_DOMAIN).setAudience(binding.ACCESS_OPERATOR_AUD).setExpirationTime("10m")
     .sign((await generateKeyPair("RS256")).privateKey);
   for (const invalid of ["malformed", wrongSignature]) {
     const headers = { ...admin, "Cf-Access-Jwt-Assertion": invalid };
     expect((await request("/api/admin/flags", "GET", undefined, headers)).status).toBe(403);
   }
-  for (const overrides of [{ ACCESS_AUD: "" }, { ACCESS_AUD: "other" }, { ACCESS_TEAM_DOMAIN: undefined }]) {
+  for (const overrides of [{ ACCESS_OPERATOR_AUD: "" }, { ACCESS_OPERATOR_AUD: "other" }, { ACCESS_OPERATOR_AUD: access.ACCESS_AUD }, { ACCESS_TEAM_DOMAIN: undefined }]) {
     const target = new Request("https://registry.example/api/admin/snapshot", { headers: admin });
     expect((await worker.fetch(target, { ...binding, ...overrides }, ctx)).status).toBe(403);
   }
@@ -554,21 +558,37 @@ test("requires a valid Access assertion for dashboard assets and privileged meth
   }
 });
 
-test("admin reader allows only signed static reads and double-authenticated flag reads", async () => {
+test("admin reader allows only signed static reads and signed flag reads", async () => {
   const { default: reader } = await import("../src/admin-reader");
   const origin = "https://admin.a2aregistry.org";
   const assets = vi.fn(async () => new Response("dashboard"));
   const runtime = { ...binding, ASSETS: { fetch: assets } as unknown as Fetcher };
-  const read = (path: string, headers = admin, method = "GET") =>
+  const read = (path: string, headers = viewer, method = "GET") =>
     reader.fetch(new Request(origin + path, { method, headers }), runtime, createExecutionContext());
-  const signed = { ...admin, "X-Admin-Key": "" };
+  const signed = viewer;
   expect((await read("/admin", { ...admin, "Cf-Access-Jwt-Assertion": "" })).status).toBe(403);
   expect(assets).not.toHaveBeenCalled();
   expect((await read("/admin", signed)).headers.get("Cache-Control")).toBe("private, no-store");
   expect(assets).toHaveBeenCalledWith(origin + "/");
-  expect((await read("/api/admin/flags", signed)).status).toBe(403);
-  expect((await read("/api/admin/flags")).status).toBe(200);
+  expect((await read("/api/admin/flags", admin)).status).toBe(403);
+  expect((await read("/api/admin/flags", { "Cf-Access-Jwt-Assertion": "" })).status).toBe(403);
+  expect((await read("/api/admin/flags?limit=-1")).status).toBe(422);
+  await seed();
+  await env.DB.prepare("INSERT INTO agent_flags(agent_id,reason) VALUES (?,?)").bind(agentId, "spam").run();
+  const flags = await read("/api/admin/flags");
+  expect(flags.status).toBe(200);
+  expect(flags.headers.get("cache-control")).toBe("private, no-store");
+  expect(await flags.json()).toMatchObject({ flags: [{ reason: "spam", agent_name: "Agent tool" }] });
   expect((await read("/api/admin/snapshot")).status).toBe(404);
   expect((await read("/api/admin/flags", admin, "POST")).status).toBe(405);
   expect((await reader.fetch(new Request("https://a2aregistry.org/", { headers: admin }), runtime, createExecutionContext())).status).toBe(403);
+});
+
+test("reader sessions and cross-origin requests cannot authorize changes", async () => {
+  const path = "/api/agents/" + agentId;
+  for (const headers of [
+    { ...admin, ...viewer },
+    { ...admin, Origin: "https://other.example" },
+    { ...admin, "X-Registry-Action": "" },
+  ]) expect((await request(path, "DELETE", undefined, headers)).status).toBe(403);
 });

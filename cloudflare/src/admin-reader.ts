@@ -1,23 +1,35 @@
 import { requireAccess } from "./access";
-import registry from "./index";
-import type { Env } from "./writes";
+import type { AccessConfig } from "./access";
+
+interface ReaderEnv extends AccessConfig {
+  DB: D1Database;
+  ASSETS?: Fetcher;
+}
 
 // Dedicated migration reader. Never dispatch writes, scheduled work or public API traffic.
 export default {
-  async fetch(request: Request, env: Env, ctx: ExecutionContext) {
+  async fetch(request: Request, env: ReaderEnv, _ctx: ExecutionContext) {
     const url = new URL(request.url);
     if (url.origin !== "https://admin.a2aregistry.org") return new Response(null, { status: 403 });
     if (request.method !== "GET") return new Response(null, { status: 405 });
+    try {
+      await requireAccess(request, env);
+    } catch {
+      return new Response(null, { status: 403 });
+    }
     let response: Response;
     if (url.pathname === "/api/admin/flags") {
-      // The registry verifies both the signed Access assertion and the admin key.
-      response = await registry.fetch(request, env, ctx);
+      const limit = Number(url.searchParams.get("limit") ?? 100);
+      const offset = Number(url.searchParams.get("offset") ?? 0);
+      if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100 ||
+          !Number.isSafeInteger(offset) || offset < 0) return new Response(null, { status: 422 });
+      const { results } = await env.DB.prepare(
+        `SELECT f.id, a.name AS agent_name, f.agent_id, f.reason, f.details, f.flagged_at, f.ip_address
+         FROM agent_flags f LEFT JOIN agents a ON a.id = f.agent_id
+         ORDER BY f.flagged_at DESC, f.id DESC LIMIT ? OFFSET ?`
+      ).bind(limit, offset).all();
+      response = Response.json({ flags: results });
     } else {
-      try {
-        await requireAccess(request, env);
-      } catch {
-        return new Response(null, { status: 403 });
-      }
       if (!env.ASSETS) return new Response(null, { status: 503 });
       if (["/", "/admin", "/admin/"].includes(url.pathname)) url.pathname = "/";
       else if (!/^\/assets\/[\w.-]+\.(js|css)$/.test(url.pathname)) return new Response(null, { status: 404 });
@@ -32,4 +44,4 @@ export default {
     result.headers.set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'none'");
     return result;
   },
-} satisfies ExportedHandler<Env>;
+} satisfies ExportedHandler<ReaderEnv>;
