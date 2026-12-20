@@ -111,3 +111,14 @@ The separate read-only source tool takes `REGISTRY_SOURCE_DSN` from the process 
 After approval, `--output /private/new-directory` creates a local SQLite copy, manifest and ordered SQL files for an empty shadow. It rejects flagged listings by default. Explicit `--quarantine` skips each entire flagged listing and its health checks, recording the parity gap in the manifest. The same read-only repeatable-read transaction selects both tables at one watermark. Counts and SHA-256 digests cover rows ordered by primary key, with sorted JSON keys and UTC timestamps at microsecond precision. Import SQL files in lexical order into a fresh migrated D1. A failed import requires fresh state before retry.
 
 The projection contains public listing fields listed in `COLUMNS` and 90 days of health samples. Held and hidden agents, private notes, security definitions, raw errors, flags, moderation decisions and rate counters remain outside the projection. A shadow is never a full backup or a cutover source. Compare projected rows only. Production transfer requires separate approval for private operational records, a full archive, a frozen source delta and a rehearsed rollback.
+
+### Rollback rehearsal
+
+Use two complete local SQLite copies of the D1 schema, one at the cutover freeze and one at the rollback freeze. The partial public shadow omits operational records and cannot be used here. With `TEST_DATABASE_URL` pointing to disposable PostgreSQL 16, run from the repository root:
+
+```sh
+uv run --locked --project backend python cloudflare/scripts/test_reverse.py
+uv run --locked --project backend python cloudflare/scripts/reverse_rehearsal.py baseline.sqlite current.sqlite
+```
+
+The rehearsal creates a fresh PostgreSQL schema inside a transaction, loads the baseline and replays new registrations, listing updates, flags and moderation actions. It checks typed results, reports the next minimum sequence IDs and always rolls back. PostgreSQL generates `updated_at` on update. Hard deletions, edits to append-only records, schema drift and incompatible column values block the rehearsal. Before a live rollback, independently verify that the old PostgreSQL baseline is still frozen, including sequence positions. Health samples and transient rate counters stay outside this reverse delta.
