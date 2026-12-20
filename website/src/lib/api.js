@@ -10,7 +10,10 @@ class ApiError extends Error {
 }
 
 async function fetchAPI(endpoint, options = {}) {
-  const url = `${API_BASE_URL}${endpoint}`;
+  // Keep the Access session and admin key on the protected hostname.
+  const protectedAdmin = endpoint.startsWith('/admin/') &&
+    globalThis.location?.origin === 'https://admin.a2aregistry.org';
+  const url = `${protectedAdmin ? '/api' : API_BASE_URL}${endpoint}`;
 
   const response = await fetch(url, {
     ...options,
@@ -110,6 +113,7 @@ export const api = {
   async listFlags(adminKey, limit = 100, offset = 0) {
     return fetchAPI(`/admin/flags?limit=${limit}&offset=${offset}`, {
       headers: { 'X-Admin-Key': adminKey },
+      redirect: 'error',
     });
   },
 };
