@@ -176,6 +176,23 @@ export interface Filters {
   category?: string;
 }
 
+// Large pages can briefly saturate D1's response budget. Retry the
+// read-only count and page together. Never replay a mutation or a request.
+async function readListing(db: D1Database, count: D1PreparedStatement, page: D1PreparedStatement) {
+  const delays = [400, 1400, 3000];
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await db.batch<AgentRow & { n: number }>([count, page]);
+    } catch (error) {
+      if (!(error instanceof Error) || attempt >= delays.length) throw error;
+      const message = error.message + " " + String(error.cause);
+      if (!/D1_ERROR/i.test(message) || !/overloaded/i.test(message)) throw error;
+      const delay = delays[attempt] * (1 + Math.random() * 0.2);
+      await new Promise(resolve => setTimeout(resolve, delay));
+    }
+  }
+}
+
 export async function listAgents(db: D1Database, filters: Filters) {
   const { limit, offset, sort, search, skill, capability, author, conformance, healthy, task_verified, category } = filters;
   if (capability && !["streaming", "pushNotifications", "stateTransitionHistory"].includes(capability))
@@ -209,7 +226,7 @@ export async function listAgents(db: D1Database, filters: Filters) {
   const order = sort === "created" ? "a.created_at, a.id" : ranked;
   const page = db.prepare(`SELECT a.*, ${healthColumns} FROM agents a WHERE ${where}
     ORDER BY ${order} LIMIT ${limitParam} OFFSET ${offsetParam}`).bind(...params);
-  const [counts, rows] = await db.batch<AgentRow & { n: number }>([count, page]);
+  const [counts, rows] = await readListing(db, count, page);
   return { agents: rows.results.map(publicAgent), total: counts.results[0].n, limit, offset, sort };
 }
 
