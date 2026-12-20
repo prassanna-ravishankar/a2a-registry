@@ -130,3 +130,34 @@ After building the local D1 website, run `npx wrangler dev --local --config wran
 For a hosted setup, configure Cloudflare Access for the dashboard, its `/assets/Admin.*.js` entry chunk and the admin API. Set `ACCESS_TEAM_DOMAIN` to the HTTPS team origin without a trailing slash and `ACCESS_AUD` to the application audience. The Worker checks the signed Access assertion, issuer, expiration and audience. Missing settings deny access. Privileged API operations additionally require `X-Admin-Key` matching the Worker secret `ADMIN_API_KEY`. [Cloudflare Access JWT validation](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/validating-json/)
 
 Before switching operator automation, verify the approved Access service-token flow also covers PUT and DELETE on agent records and PATCH on agent notes, while keeping public GETs available. The local CI rehearsal requires no account credentials. A production rollout also needs a private D1 build source, verified asset upload and the hosted account bindings.
+
+### Full private transfer
+
+This path carries hidden and held listings, private notes, moderation evidence, requester IPs and the full health history. Use a private destination and a directory outside the checkout with process umask 077. Keep each snapshot and its readback private. Freeze writers for the final watermark. A copy made while the old service accepts writes needs reconciliation before switching traffic.
+
+The source runner uses one PostgreSQL connection in a single read-only, repeatable-read transaction. Load `scripts/full_transfer.py` in the runner, obtain the transaction timestamp once, then iterate `TABLES` in order. For each table, stream `encode_row(row)` for every `row` from `iter_rows(pg, table)` into its own gzip member, named `<table>.jsonl.gz`. Record the count and SHA-256 over those same uncompressed bytes, including each LF. The accompanying `manifest.json` has a `watermark` string and one object per table keyed by table name, with `count` and `sha256`. Keep credentials out of arguments and logs.
+
+| Source | Destination |
+| --- | --- |
+| agents, agent_flags, admin_actions, health_checks | Every column with its original name in migration 0001 order, rows ordered by primary key |
+| UUID and INET | Text, omitting only single-host subnet suffixes |
+| timestamptz | UTC ISO 8601 with six fractional digits and Z |
+| JSONB | PostgreSQL text representation to preserve decimal precision |
+| Boolean, BIGINT, REAL | 0 or 1, exact SQLite integer, PostgreSQL float32 precision |
+| SQL NULL | SQL NULL |
+| Rate counters and derived uptime tables | Local counter windows start fresh and D1 recomputes uptime from checks |
+
+From `cloudflare/`, run `python3 scripts/full_transfer.py INPUT --output NEW_DIRECTORY`. This reconstructs and verifies `registry.sqlite` before publishing any chunks. Each manifest entry has a filename, byte count and SHA-256. Load into empty, migrated tables with scheduled work paused. Check each file digest and process files sequentially in manifest order. Record success before advancing. After an ambiguous response, inspect the destination before retrying. Inserts deliberately fail on duplicate IDs.
+
+SQL files are at most 8 MB, with individual statements under 95 KB. Large rows use a transient parts table and one final insertion so partial JSON never lands in a registry column. Each staged row fits in one file. Rows beyond the conservative 1,999,000-byte budget stop preparation. [D1 limits](https://developers.cloudflare.com/d1/platform/limits/)
+
+Use the four-table data-only export for independent readback. For a local rehearsal with the private Worker configuration:
+
+```sh
+npx wrangler d1 export DB --config wrangler.shadow.jsonc --local --no-schema \
+  --table agents --table agent_flags --table admin_actions --table health_checks \
+  --output PRIVATE/readback.sql
+python3 scripts/full_transfer.py NEW_DIRECTORY --verify-export PRIVATE/readback.sql
+```
+
+For an approved hosted readback use `--remote` in place of `--local`. Verification restores the data-only statements into a temporary local database, checks foreign keys, and compares all four digests and counts. Check the target has no leftover `_registry_load_parts` table. An existing local SQLite readback can be checked with `--verify PRIVATE/readback.sqlite`. A successful transfer confirms a single source watermark. Keep rollback evidence until the warm period ends.
