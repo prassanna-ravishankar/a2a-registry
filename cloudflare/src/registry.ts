@@ -1,6 +1,7 @@
+import { STATUS_CODES } from "node:http";
 import categoryDefinitions from "./contracts/categories.json" with { type: "json" };
 
-export const visible = "(hidden = 0 AND (review_status IS NULL OR review_status NOT IN ('pending', 'unscored', 'rejected')))";
+export const visible = "(hidden = 0 AND (review_status IS NULL OR review_status IN ('flagged', 'approved')))";
 const day = 86_400_000;
 export const timestamp = (ms = Date.now()) => new Date(ms).toISOString().replace(/Z$/, "000Z");
 export const timeAgo = (days: number) => timestamp(Date.now() - days * day);
@@ -77,6 +78,35 @@ const apiTime = (value: string | null | undefined) => value?.replace(/\.000000Z$
 const pyRound = (value: number) => value % 2 === .5 ? Math.floor(value) : Math.round(value);
 const httpUrl = (value: string | null) => value && /^https?:\/\/[^/?#]+$/i.test(value) ? value + "/" : value;
 
+export function agentHttpError(status: number) {
+  return `Agent returned ${status} ${STATUS_CODES[status] ?? "Unknown"}`;
+}
+
+// Older checks may contain upstream response text, URLs or exception details.
+// Only publish diagnostics whose entire content is controlled by the registry.
+const publicDiagnostics = new Set([
+  "Agent request timed out", "Agent unreachable", "Agent returned an unexpected error",
+  "Health check timed out", "Agent card request failed", "Agent card endpoint did not return a JSON object",
+  "Invalid agent URL", "Agent endpoint is not publicly reachable", "Agent redirect did not include a location",
+  "Agent redirected the message request", "Too many redirects", "Agent returned an empty response",
+  "Agent response exceeds the size limit", "Agent card must be a JSON object",
+  "Agent endpoint does not use HTTPS. The registry only sends messages to agents over HTTPS.",
+]);
+
+function publicDiagnostic(message: string | null) {
+  if (!message || publicDiagnostics.has(message) || /^Timeout after \d{1,9}ms$/.test(message)) return message;
+  const status = /^Agent returned ([1-5]\d\d)\b/.exec(message);
+  if (status) return agentHttpError(Number(status[1]));
+  const prefix = "Could not load agent card: ";
+  if (message.startsWith(prefix)) {
+    const reason = message.slice(prefix.length);
+    if (publicDiagnostics.has(reason) || /^(no data|HTTP [1-5]\d\d)$/.test(reason)) return message;
+    return "Agent card request failed";
+  }
+  if (message.startsWith("Agent card endpoint returned ")) return "Agent card endpoint did not return a JSON object";
+  return "Agent request failed";
+}
+
 export function publicAgent(row: AgentRow) {
   const uptime = row.uptime_percentage ?? null;
   const errors: string[] | null = row.conformance_errors ? JSON.parse(row.conformance_errors) : null;
@@ -86,7 +116,7 @@ export function publicAgent(row: AgentRow) {
   const worker = JSON.parse(row.worker_successes ?? "[]") as number[];
   if (worker.length && !worker.some(Boolean)) status_notes.push("Consistently unreachable during health checks");
   const chat = (JSON.parse(row.chat_errors ?? "[]") as (string | null)[]).find(Boolean);
-  if (chat) status_notes.push(`Returning errors when contacted by users (${chat})`);
+  if (chat) status_notes.push(`Returning errors when contacted by users (${publicDiagnostic(chat)})`);
   if (row.conformance === 0)
     status_notes.push(...(errors?.length ? errors.slice(0, 3).map(error => `A2A conformance: ${error}`) : ["Non-conformant with A2A spec"]));
   if (row.flag_count >= 3) status_notes.push(`Flagged by ${row.flag_count} users`);
@@ -265,7 +295,8 @@ export async function uptime(db: D1Database, id: string, period_days: number) {
   const row = result[0].results[0] as unknown as HealthAggregate;
   if (!row?.total_checks) return null;
   const history = (result[1].results as unknown as HealthPoint[])
-    .map(point => ({ ...point, checked_at: apiTime(point.checked_at), success: Boolean(point.success) }));
+    .map(point => ({ ...point, checked_at: apiTime(point.checked_at), success: Boolean(point.success),
+      error_message: publicDiagnostic(point.error_message) }));
   return { agent_id: id, period_days, ...row, last_check: apiTime(row.last_check),
     failed_checks: row.total_checks - row.successful_checks, history };
 }
