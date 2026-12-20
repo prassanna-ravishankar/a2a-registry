@@ -10,6 +10,7 @@ from contextlib import closing
 from pathlib import Path
 
 import full_transfer
+import site_parity
 from test_final_delta import add_agent, snapshot
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -51,6 +52,12 @@ class SiteBuildTest(unittest.TestCase):
             first = self.build(db, 1)
             db.execute("UPDATE agents SET hidden=1 WHERE id=?", (REMOVE,))
             second = self.build(db, 2)
+            for day, site in enumerate((first, second), 1):
+                published = json.loads((site / "registry-snapshot.json").read_text())
+                pages = self.root / "worker-pages.json"
+                pages.write_text(json.dumps([{**published, "limit": 100, "offset": 0, "sort": "created"}]))
+                audit = site_parity.check(site, self.root / f"prepared-{day}", pages=pages)
+                self.assertEqual(audit["differences"], {})
             with closing(sqlite3.connect(self.root / "prepared-2" / "registry.sqlite")) as corrupt:
                 corrupt.execute("UPDATE agents SET hidden=0")
                 corrupt.commit()
