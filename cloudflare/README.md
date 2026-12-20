@@ -102,6 +102,21 @@ Run `npm test` for synthetic D1 checks with mocked outbound calls. The hosted sh
 
 Install dependencies in both `website/` and `cloudflare/` with `npm ci`. From `cloudflare/`, run `npm run db:migrate` and seed the local contract agent as above, then `npm run build:website`. The build reads the local D1 binding directly with the same snapshot query as the admin API. Astro reads a temporary file and writes static assets to `cloudflare/.wrangler/site/`. A missing or malformed file fails the build. The regular website build retains its API source when no snapshot file is supplied.
 
+### Build a versioned site from a private transfer
+
+Run in a clean checkout with both dependency trees installed and Node 22.13+ or 24+. Keep the prepared `full_transfer.py` output outside the checkout, immutable and readable only by the build account. It must contain `registry.sqlite` and its matching `manifest.json`. Use a fresh release path for each watermark. Run from `cloudflare/`.
+
+```sh
+python3 scripts/test_site_build.py
+npm run build:website -- --private-dir "$PREPARED" --output "$RELEASE/assets"
+```
+
+The private path verifies all four source counts and digests before reading SQLite in read-only mode. It uses the registry's public fields and visibility rules, restricts health aggregates to visible listings and records the source watermark in `registry-snapshot.json`. Public maintainer notes remain visible. Health windows use the build clock, so use a fresh transfer for each refresh.
+
+Astro receives a temporary projection and an allowlisted environment. Optional public settings are `PUBLIC_API_URL`, `PUBLIC_POSTHOG_KEY` and `PUBLIC_POSTHOG_HOST`. Keep credentials, mounted secrets and environment files out of the build checkout. Run one build per checkout to isolate Astro's cache. An empty public registry, failed verification or existing output path stops the build. The synthetic regression builds two releases, checks the removed listing disappears from the pages, snapshot and sitemap, and rejects a tampered transfer.
+
+Pass only the successful assets directory to a separate release job. Keep Worker-first routing and the previous asset version for rollback. The refresh scheduler, hosted read identity, deployment and cache purge require separate setup. After switching versions verify that the removed page returns 404 and the sitemap and snapshot match the new watermark.
+
 ### Hello World demo
 
 From `cloudflare/`, run `npm exec -- wrangler dev --local --config wrangler.hello.jsonc --ip 127.0.0.1 --port 8788`. The demo serves `/health`, `/.well-known/agent-card.json` and JSON-RPC at `/`. The agent card advertises the configured `AGENT_URL`, which is loopback for local development. Set this to `https://hello.a2aregistry.org` in the hosted configuration.
