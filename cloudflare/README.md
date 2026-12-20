@@ -179,7 +179,7 @@ Repeat the four-table export to a fresh file and run `python3 scripts/full_trans
 
 ### Read-only migration dashboard
 
-The separate admin Worker serves only the flag viewer and its static assets.
+The separate admin Worker serves a review queue. Registry data comes from a read-only snapshot. Private notes and triage status persist across devices in a separate database.
 Build from website/ with a snapshot label matching the verified D1 watermark.
 
 ```sh
@@ -189,8 +189,13 @@ VITE_REGISTRY_SNAPSHOT='20 Dec 2026, 12:16 UTC' ./node_modules/.bin/vite build -
 Deploy src/admin-reader.ts as a2a-registry-admin with the private D1 binding,
 ASSETS from .wrangler/admin, run_worker_first enabled, no public previews,
 no cron or queue, and the Access issuer and audience from the admin application.
-The dashboard loads reports from the same origin after Access sign-in. It accepts
-only GETs for the UI, its scripts and styles, and /api/admin/flags. It has no
-operator audience, shared key, analytics, or mutation handlers. Keep the
-admin hostname protected by the single-owner Access application. Replace the
-snapshot label and data source together when switching to live reports.
+Bind TRIAGE to the dedicated a2a-registry-triage database after applying
+admin-migrations/0001_triage.sql there. Never bind TRIAGE on the public Worker.
+The dashboard loads reports from the same origin after Access sign-in. It
+lists agent reports and held cases at GET /api/admin/queue. An individual
+case supports GET and PUT on /api/admin/queue/{agent_id}. PUT requires a
+matching Origin, X-Registry-Action set to triage, JSON state, note and the
+last read revision. HTTP 409 requires reloading the case. A triage save
+never changes public visibility, review decisions or the registry snapshot.
+Keep the admin hostname behind the single-owner Access application and
+update the snapshot label together with the data source.

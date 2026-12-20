@@ -1,24 +1,30 @@
 import { requireAccess } from "./access";
+import { queue } from "./triage";
 import type { AccessConfig } from "./access";
 
 interface ReaderEnv extends AccessConfig {
   DB: D1Database;
+  TRIAGE?: D1Database;
   ASSETS?: Fetcher;
 }
 
-// Dedicated migration reader. Never dispatch writes, scheduled work or public API traffic.
+// The only writes are private triage updates on the separate admin binding.
 export default {
   async fetch(request: Request, env: ReaderEnv, _ctx: ExecutionContext) {
     const url = new URL(request.url);
     if (url.origin !== "https://admin.a2aregistry.org") return new Response(null, { status: 403 });
-    if (request.method !== "GET") return new Response(null, { status: 405 });
+    const item = /^\/api\/admin\/queue\/([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})$/.exec(url.pathname);
+    if (request.method !== "GET" && !(item && request.method === "PUT")) return new Response(null, { status: 405 });
     try {
       await requireAccess(request, env);
     } catch {
       return new Response(null, { status: 403 });
     }
     let response: Response;
-    if (url.pathname === "/api/admin/flags") {
+    if (url.pathname === "/api/admin/queue" || item) {
+      if (!env.TRIAGE) return new Response(null, { status: 503 });
+      response = await queue(request, env.DB, env.TRIAGE, item?.[1]);
+    } else if (url.pathname === "/api/admin/flags") {
       const limit = Number(url.searchParams.get("limit") ?? 100);
       const offset = Number(url.searchParams.get("offset") ?? 0);
       if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100 ||

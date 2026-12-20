@@ -592,3 +592,34 @@ test("reader sessions and cross-origin requests cannot authorize changes", async
     { ...admin, "X-Registry-Action": "" },
   ]) expect((await request(path, "DELETE", undefined, headers)).status).toBe(403);
 });
+
+test("owner triage persists independently and rejects stale or cross-site saves", async () => {
+  const { default: reader } = await import("../src/admin-reader");
+  await applyD1Migrations(env.TRIAGE, env.TRIAGE_MIGRATIONS);
+  await seed();
+  await seed(otherId, "https://other.example/agent", "https://other.example", "pending");
+  const runtime = { ...binding, TRIAGE: env.TRIAGE };
+  const origin = "https://admin.a2aregistry.org";
+  const call = (path: string, data?: object, extra = {}) => reader.fetch(
+    new Request(origin + "/api/admin/queue" + path, {
+      method: data ? "PUT" : "GET",
+      headers: { ...viewer, Origin: origin, "X-Registry-Action": "triage", "Content-Type": "application/json", ...extra },
+      body: data ? JSON.stringify(data) : undefined,
+    }), runtime, createExecutionContext());
+  const id = "/" + otherId;
+  const body = { note: "Check version", state: "follow_up", revision: 0 };
+  expect((await call("/" + agentId, body)).status).toBe(404);
+  expect((await call(id, body, { Origin: "https://other.example" })).status).toBe(403);
+  expect((await call(id, body, { "X-Registry-Action": "" })).status).toBe(403);
+  expect((await call(id, body, { "Cf-Access-Jwt-Assertion": "" })).status).toBe(403);
+  expect((await call(id, { ...body, note: "a".repeat(1001) })).status).toBe(422);
+  expect((await call(id, { ...body, hidden: 1 })).status).toBe(422);
+  expect(await (await call(id, body)).json()).toEqual({ ...body, revision: 1 });
+  expect((await call(id, body)).status).toBe(409);
+  expect(await (await call("")).json()).toMatchObject({ agents: [{ id: otherId, revision: 1, state: "follow_up" }] });
+  expect(await (await call(id)).json()).toMatchObject({ ...body, revision: 1, flags: [] });
+  expect(await (await call(id, { ...body, revision: 1, state: "reviewed" })).json()).toMatchObject({ revision: 2, state: "reviewed" });
+  expect((await call(id, { ...body, revision: 1 })).status).toBe(409);
+  expect(await env.DB.prepare("SELECT review_status,hidden FROM agents WHERE id=?").bind(otherId).first()).toEqual({review_status:"pending",hidden:0});
+  expect(await env.DB.prepare("SELECT name FROM sqlite_master WHERE name='triage'").first()).toBeNull();
+});
