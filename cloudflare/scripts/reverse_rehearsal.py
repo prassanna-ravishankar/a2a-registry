@@ -39,9 +39,12 @@ async def schema_guard(pg):
 
 async def sequence_state(pg):
     """Capture at the simulated freeze, independently of the D1 row maxima."""
-    schema = await schema_guard(pg)
+    return await _sequences(pg, await schema_guard(pg))
+
+
+async def _sequences(pg, schema, tables=TABLES[1:]):
     state = {}
-    for table in TABLES[1:]:
+    for table in tables:
         seq = f"{schema}.{table}_id_seq"
         valid = await pg.fetchval("""
             SELECT seqincrement=1 AND NOT seqcycle AND seqcache=1
@@ -63,6 +66,8 @@ async def typed_stage(pg, table, records):
     if set(fields) != set(COLUMNS[table]):
         raise ValueError(f"{table}: source and target schemas differ")
     expected = f"expected_{table}"
+    if await pg.fetchval("SELECT to_regclass($1)", expected):
+        raise ValueError("Unexpected staging table")
     await pg.execute(f"CREATE TEMP TABLE {expected} (LIKE {table}) ON COMMIT DROP")
     projection = ",".join(
         f"(item->>'{key}')::jsonb" if key in JSON_COLUMNS else f"src.{key}" for key in fields)
@@ -107,20 +112,25 @@ async def seed_baseline(pg, before):
 async def apply_restored(pg, before, after, frozen_sequences):
     """Commit a guarded reverse delta to an existing disposable restore.
 
-    No CLI switch targets live schemas. When nested under rehearse(), the
+    This function only accepts disposable schemas. Under rehearse(), the
     outer transaction discards the schema, sequence restarts and all writes.
     """
-    schema = await schema_guard(pg)
+    return await _apply(pg, before, after, frozen_sequences, await schema_guard(pg))
+
+
+async def _apply(pg, before, after, frozen_sequences, schema):
+    if not re.fullmatch(r"[a-z_][a-z0-9_]{0,62}", schema):
+        raise ValueError("Invalid schema")
     report = {}
     async with pg.transaction():
         await pg.execute(f"SET LOCAL search_path = {schema}, pg_catalog, pg_temp")
         await pg.execute("SET LOCAL lock_timeout = '2s'")
         await pg.execute("LOCK TABLE agents,agent_flags,admin_actions IN SHARE ROW EXCLUSIVE MODE NOWAIT")
         # Freeze direct nextval calls too. Supported sequences are already NO CYCLE.
-        await sequence_state(pg)
+        await _sequences(pg, schema)
         for table in TABLES[1:]:
             await pg.execute(f"ALTER SEQUENCE {table}_id_seq NO CYCLE")
-        if await sequence_state(pg) != frozen_sequences:
+        if await _sequences(pg, schema) != frozen_sequences:
             raise ValueError("Frozen sequence drift")
 
         baselines = {table: read_table(before, table) for table in TABLES}
@@ -165,7 +175,7 @@ async def apply_restored(pg, before, after, frozen_sequences):
         await pg.execute("SET CONSTRAINTS ALL IMMEDIATE")
         for table in TABLES:
             await verify_typed(pg, table, "typed replay")
-        final = await sequence_state(pg)
+        final = await _sequences(pg, schema)
         if any(final[t] != (report[t]["min_next_id"], False) for t in TABLES[1:]):
             raise ValueError("Sequence replay mismatch")
     return report
