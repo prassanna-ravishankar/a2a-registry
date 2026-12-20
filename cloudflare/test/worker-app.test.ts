@@ -553,3 +553,22 @@ test("requires a valid Access assertion for dashboard assets and privileged meth
     expect((await request(path, method, {}, { "X-Admin-Key": "test-admin" })).status).toBe(403);
   }
 });
+
+test("admin reader allows only signed static reads and double-authenticated flag reads", async () => {
+  const { default: reader } = await import("../src/admin-reader");
+  const origin = "https://admin.a2aregistry.org";
+  const assets = vi.fn(async () => new Response("dashboard"));
+  const runtime = { ...binding, ASSETS: { fetch: assets } as unknown as Fetcher };
+  const read = (path: string, headers = admin, method = "GET") =>
+    reader.fetch(new Request(origin + path, { method, headers }), runtime, createExecutionContext());
+  const signed = { ...admin, "X-Admin-Key": "" };
+  expect((await read("/admin", { ...admin, "Cf-Access-Jwt-Assertion": "" })).status).toBe(403);
+  expect(assets).not.toHaveBeenCalled();
+  expect((await read("/admin", signed)).headers.get("Cache-Control")).toBe("private, no-store");
+  expect(assets).toHaveBeenCalledWith(origin + "/");
+  expect((await read("/api/admin/flags", signed)).status).toBe(403);
+  expect((await read("/api/admin/flags")).status).toBe(200);
+  expect((await read("/api/admin/snapshot")).status).toBe(404);
+  expect((await read("/api/admin/flags", admin, "POST")).status).toBe(405);
+  expect((await reader.fetch(new Request("https://a2aregistry.org/", { headers: admin }), runtime, createExecutionContext())).status).toBe(403);
+});

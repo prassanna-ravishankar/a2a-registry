@@ -176,3 +176,19 @@ python3 scripts/final_delta.py WARM FROZEN DELTA
 Review removal and update counts before importing. Keep traffic off D1 throughout, since intermediate chunks can contain staged agents and missing children. Verify chunk hashes and apply once in manifest order. No chunks means no changes. On any uncertain write, keep the source frozen and inspect destination state before continuing. Never restart from chunk zero against a partially changed database. Recover a verified warm copy in a fresh private destination if the checkpoint is uncertain.
 
 Repeat the four-table export to a fresh file and run `python3 scripts/full_transfer.py DELTA --verify-export PRIVATE/final-readback.sql`. Require matching counts and digests, clean foreign keys, no staging tables and separate uptime aggregate checks before handoff.
+
+### Read-only migration dashboard
+
+The separate admin Worker serves only the flag viewer and its static assets.
+Build from website/ with a snapshot label matching the verified D1 watermark.
+
+```sh
+VITE_REGISTRY_SNAPSHOT='20 Dec 2026, 12:16 UTC' ./node_modules/.bin/vite build --config admin/vite.config.js
+```
+
+Deploy src/admin-reader.ts as a2a-registry-admin with the private D1 binding,
+ASSETS from .wrangler/admin, run_worker_first enabled, no public previews,
+no cron or queue, and the Access issuer and audience from the admin application.
+Use a dedicated ADMIN_API_KEY from the project vault.
+Never pass this key to the site build. Remove the snapshot reader and retire its key
+before enabling production administration. Keep the public site's anonymous GETs separate.

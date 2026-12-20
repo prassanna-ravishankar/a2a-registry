@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { api } from '@/lib/api';
 
-const Admin = () => {
+const Admin = ({ snapshot }) => {
     const [key, setKey] = useState('');
     const [flags, setFlags] = useState(null);
     const [error, setError] = useState(null);
@@ -24,6 +24,7 @@ const Admin = () => {
     return (
         <div className="min-h-screen bg-zinc-950 text-zinc-200 font-mono p-8">
             <h1 className="text-lg font-bold text-zinc-100 uppercase tracking-widest mb-6">Admin — Flagged Agents</h1>
+            {snapshot && <p className="mb-4 text-amber-300">Read-only snapshot · {snapshot}</p>}
             <div className="flex gap-3 mb-8">
                 <input
                     type="password"
