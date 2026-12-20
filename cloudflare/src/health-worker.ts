@@ -14,6 +14,7 @@ const day = 86_400_000;
 const halfHour = 1_800_000;
 
 export async function scheduled(event: ScheduledController, env: Env & { HEALTH_QUEUE: Queue<HealthJob> }) {
+  if (env.WRITE_FENCE === "1") return;
   const { scheduledTime, cron } = event;
   const daily = cron === "15 0 * * *";
   const jobs: HealthJob[] = [];
@@ -149,6 +150,11 @@ async function processJob(env: Env, job: HealthJob) {
 }
 
 export async function queue(batch: MessageBatch<HealthJob>, env: Env) {
+  // Cover deliveries racing a consumer pause without acknowledging their work.
+  if (env.WRITE_FENCE === "1") {
+    batch.retryAll({ delaySeconds: 300 });
+    return;
+  }
   for (const message of batch.messages) {
     await processJob(env, message.body);
     message.ack();

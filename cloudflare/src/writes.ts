@@ -1,4 +1,5 @@
 import type { AccessConfig } from "./access";
+import type { WriteFence } from "./write-fence";
 import { Role, TaskState, type Part } from "@a2a-js/sdk";
 import { AgentNetworkError, ApiError, agentUrl, fetchCard, plainHttp, sendAgentMessage, type Card } from "./outbound";
 import { clientKey, jevLimits, meter, meterClient, recheck, refresh, registration } from "./limits";
@@ -7,7 +8,7 @@ import { capabilities, getAgent, publicAgent, skill, timestamp, visible, type Ag
 import { normalizeCard, object, validateCard } from "./cards";
 import probeNotes from "./contracts/probe-notes.json";
 
-export interface Env extends AccessConfig {
+export interface Env extends AccessConfig, WriteFence {
   DB: D1Database;
   ACCESS_OPERATOR_AUD?: string;
   JEV_API_KEY?: string;

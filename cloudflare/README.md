@@ -72,6 +72,22 @@ Task probes follow same-origin HTTPS 307 and 308 responses with the original POS
 
 Regenerate the synthetic card's reference review hash from the repository root with `uv run --project backend --locked python cloudflare/contract/fingerprint_fixture.py`. The Worker test compares with that Python hash and covers integral floats, wide integers, high-precision decimals, and Unicode keys.
 
+### Cutover write fence
+
+Set the string binding `WRITE_FENCE="1"` on every registry API deployment,
+including the operator origin, and on the separate Hello World Worker.
+Confirm the binding is present on every active version. API mutations, preview,
+chat, rechecks and Hello World RPCs return 503 with `Retry-After: 60` and
+`Cache-Control: no-store`. Reads, preflight, discovery and read-only MCP stay
+available. The independent admin reader uses its own triage store.
+
+Pause health consumers and disable cron triggers before the freeze. With the
+fence active, scheduled events enqueue nothing and a racing delivery retries
+the whole batch after five minutes. Repeated retries can exhaust the queue
+budget. Drain earlier invocations and verify a stable watermark before copying.
+Remove the binding to resume writes on the selected origin, then enable only
+its consumers and schedules.
+
 ### Scheduled health checks
 
 The local Wrangler configuration binds the Worker to the same queue as producer and consumer. Every 30 minutes the scheduler sends groups of up to 25 IDs. Each message resolves current listings from D1, checks at most six cards concurrently and commits the results in a single batch. Midnight UTC includes agents that failed at least five times without a success in the past day. Replayed messages skip recorded samples, and expired card jobs yield to the next half-hour slot.

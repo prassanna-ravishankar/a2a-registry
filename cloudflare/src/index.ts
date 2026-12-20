@@ -1,6 +1,7 @@
 import { adminAsset, requireAccess } from "./access";
 import { scheduled, queue, type HealthJob } from "./health-worker";
 import { mcp } from "./mcp";
+import { writesPaused } from "./write-fence";
 import { ApiError } from "./outbound";
 import { categories, categorySlugs, getAgent, health, listAgents, registrySnapshot, stats, uptime } from "./registry";
 import { changeAgent, chat, checkAgent, flagAgent, preview, register, restoreAgent, reviewAgent, type Env } from "./writes";
@@ -133,6 +134,9 @@ async function api(request: Request, url: URL, env: Env, ctx: ExecutionContext):
   const { DB: db } = env;
   const { pathname, searchParams } = url;
   const method = request.method;
+  // Before parsing, metering, telemetry or outbound calls. MCP POSTs are reads.
+  if (env.WRITE_FENCE === "1" && (pathname === "/api" || pathname.startsWith("/api/")) &&
+      !["GET", "HEAD", "OPTIONS"].includes(method)) return writesPaused();
   if (pathname === "/mcp" || pathname === "/api") return new Response(null, {
     status: 307, headers: { location: pathname + "/" + url.search },
   });
