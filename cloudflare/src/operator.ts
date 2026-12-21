@@ -1,4 +1,5 @@
 import registry from "./index";
+import { visible } from "./registry";
 import type { Env } from "./writes";
 
 // The service identity has a separate Access audience from the human reader.
@@ -19,6 +20,12 @@ export default {
         !request.headers.get("Cf-Access-Jwt-Assertion")) return new Response(null, { status: 403 });
     url.pathname = path.slice(4);
     // index verifies the signed assertion before accessing storage.
-    return registry.fetch(new Request(url, request), { ...env, WRITE_FENCE: env.WRITE_FENCE === "0" ? "0" : "1" }, ctx);
+    const response = await registry.fetch(new Request(url, request), { ...env, WRITE_FENCE: env.WRITE_FENCE === "0" ? "0" : "1" }, ctx);
+    if (request.method === "GET" || !response.ok || response.status === 204) return response;
+    const listed = await env.DB.prepare(`SELECT 1 FROM agents WHERE id = ? AND ${visible}`).bind(match[2].toLowerCase()).first();
+    const result = await response.json<Record<string, unknown>>();
+    return Response.json({ ...result, public: Boolean(listed) }, {
+      status: response.status, headers: { "cache-control": "no-store" },
+    });
   },
 } satisfies ExportedHandler<Env>;

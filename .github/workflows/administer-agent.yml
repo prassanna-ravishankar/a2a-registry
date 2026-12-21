@@ -97,7 +97,7 @@ jobs:
                   --header "X-Registry-Action: moderate")
           if [[ "$OPERATOR_ACTION" == "refresh-card" ]]; then
             request_body="$(jq --null-input --arg uri "$WELL_KNOWN_URI" '{wellKnownURI: $uri}')"
-            http_status="$(curl --silent --show-error --retry 2 \
+            http_status="$(curl --silent --show-error \
               --request PUT \
               --header "Content-Type: application/json" \
               "${access[@]}" \
@@ -157,7 +157,7 @@ jobs:
               --write-out '%{http_code}' \
               "$OPERATOR_BASE/admin/agents/$AGENT_ID/review")"
           else
-            http_status="$(curl --silent --show-error --retry 2 \
+            http_status="$(curl --silent --show-error \
               --request PATCH \
               --header "Content-Type: application/json" \
               "${access[@]}" \
@@ -181,14 +181,15 @@ jobs:
           public_status="$(curl --silent --output "$RUNNER_TEMP/public.json" --write-out '%{http_code}' \
             --retry 2 "$API_BASE_URL/agents/$AGENT_ID")"
           echo "Public record: HTTP $public_status"
-          operator_status="$(jq --raw-output '.status // empty' "$RUNNER_TEMP/operator-response.json")"
-          case "$OPERATOR_ACTION" in
-            reject|retire) expected_status=404 ;;
-            restore) if [[ "$(jq --raw-output '.public' "$RUNNER_TEMP/operator-response.json")" == "true" ]]; then expected_status=200; else expected_status=404; fi ;;
-            approve) expected_status=200 ;;
-            # A held agent stays out of public reads; anything else must be readable.
-            *) if [[ "$operator_status" == "under_review" ]]; then expected_status=404; else expected_status=200; fi ;;
-          esac
+          expected_status=404
+          if [[ "$OPERATOR_ACTION" != "retire" ]]; then
+            public="$(jq -r '.public' "$RUNNER_TEMP/operator-response.json")"
+            case "$public" in
+              true) expected_status=200 ;;
+              false) expected_status=404 ;;
+              *) echo "Missing operator visibility confirmation" >&2; exit 1 ;;
+            esac
+          fi
           if [[ "$public_status" != "$expected_status" ]]; then
             echo "Expected public HTTP $expected_status, got $public_status" >&2
             exit 1
