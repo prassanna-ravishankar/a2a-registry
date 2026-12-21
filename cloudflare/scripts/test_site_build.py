@@ -42,16 +42,25 @@ class SiteBuildTest(unittest.TestCase):
             root = Path(directory)
             source = root / "synthetic.sqlite"
 
-            def build(name, mode=""):
-                output = root / name
-                result = subprocess.run(
-                    ["node", "--experimental-strip-types", "--import", "./scripts/d1-fixture.mjs",
-                     "scripts/build-website.mjs", "--d1", "--output", output],
+            def run_node(*args, mode=""):
+                return subprocess.run(
+                    ["node", "--experimental-strip-types", "--import", "./scripts/d1-fixture.mjs", *args],
                     cwd=ROOT, capture_output=True, text=True,
                     env={"PATH": os.environ["PATH"], "HOME": directory, "TEST_SQLITE": str(source),
                          "TEST_MODE": mode, "CLOUDFLARE_ACCOUNT_ID": "a" * 32,
                          "REGISTRY_PRIVATE_D1_ID": KEEP, "REGISTRY_D1_READ_TOKEN": "SYNTHETIC_READ_TOKEN"},
                 )
+
+            def verify(output):
+                return run_node("--input-type=module", "-e", """
+                    import { readFileSync } from 'node:fs';
+                    import { assertCurrent } from './scripts/d1-refresh.mjs';
+                    await assertCurrent(JSON.parse(readFileSync(process.argv[1])));
+                """, output / "registry-snapshot.json")
+
+            def build(name, mode=""):
+                output = root / name
+                result = run_node("scripts/build-website.mjs", "--d1", "--output", output, mode=mode)
                 if mode:
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn("Wrong registry" if mode == "shadow" else "Listing revisions changed", result.stderr)
@@ -73,7 +82,10 @@ class SiteBuildTest(unittest.TestCase):
                 first = build("first")
                 db.execute("UPDATE agents SET hidden=1 WHERE id NOT IN (?,?)", (KEEP, HELD))
                 db.commit()
+                self.assertIn("Public listings changed after upload", verify(first).stderr)
                 second = build("second")
+                valid = verify(second)
+                self.assertEqual(valid.returncode, 0, valid.stderr)
                 self.assertEqual(len(list(site_parity.sitemap_ids(first))), 52)
                 self.assertTrue((first / "agents" / REMOVE / "index.html").exists())
                 self.assertEqual([p.name for p in (second / "agents").iterdir()], [KEEP])
