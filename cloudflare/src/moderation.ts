@@ -1,3 +1,4 @@
+import { checkStoredText } from "./stored-text";
 import { canonical, copyNumberTokens } from "./canonical";
 import questions from "./contracts/jev-questions.json";
 import { jevLimits, meter } from "./limits";
@@ -95,6 +96,7 @@ async function verdict(db: D1Database, apiKey: string | undefined, client: strin
     }
   }
   const [[primary, confidence], [secondary, runnerUp]] = [...categories].sort((a, b) => b[1] - a[1]);
+  checkStoredText(returnedModel);
   return {
     jev_score: Math.max(0, ...Object.values(scores)),
     jev_signals: JSON.stringify(scores), jev_model: returnedModel, jev_checked_at: timestamp(),

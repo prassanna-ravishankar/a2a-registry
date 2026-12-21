@@ -1,3 +1,4 @@
+import { checkStoredText } from "./stored-text";
 import type { AccessConfig } from "./access";
 import type { WriteFence } from "./write-fence";
 import { Role, TaskState, type Part } from "@a2a-js/sdk";
@@ -87,7 +88,7 @@ export function cardRecord(card: Card, uri: string, fallback: string) {
   });
   // D1 TEXT has no width limit. Keep the four bounded columns restorable
   // into PostgreSQL (001_initial_schema.sql), including scheduled refreshes.
-  return {
+  const record = {
     protocolVersion: cardString(card.protocolVersion ?? first.protocolVersion, "protocolVersion", 20, "unknown"),
     name: cardString(card.name, "name", 255), description: cardString(card.description, "description", 32768, ""),
     author: cardString(provider?.organization?.trim() || fallback, "author", 255),
@@ -99,6 +100,9 @@ export function cardRecord(card: Card, uri: string, fallback: string) {
     defaultOutputModes: strings(card.defaultOutputModes, "output modes", 50, ["text/plain"]), skills,
     homepage: null, repository: null, license: null, pricing: null, contact: null,
   };
+  // Only the projected fields are stored. Ignore unused live extensions.
+  checkStoredText(record);
+  return record;
 }
 
 function cardColumns(record: ReturnType<typeof cardRecord>) {
@@ -370,6 +374,7 @@ export async function reviewAgent(db: D1Database, id: string, decision: "approve
 }
 
 export async function flagAgent(db: D1Database, request: Request, id: string, reason: string, details: string | null) {
+  checkStoredText(details);
   await meterClient(db, request, "flag");
   if (!await load(db, id)) throw new ApiError(500, "Internal server error");
   await db.batch([

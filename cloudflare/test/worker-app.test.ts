@@ -128,6 +128,36 @@ test("updates the D1 timestamp, keeps notes protected, and records approval atom
   expect((await request(`/api/agents/${agentId}/notes`, "PATCH", { notes: "new" })).status).toBe(403);
 });
 
+test("checks stored card text including JSONB keys without rejecting literal escapes or unused extensions", () => {
+  for (const patch of [
+    { description: "embedded\0zero" },
+    { skills: [{ ...card.skills[0], tags: ["tag\0"] }] },
+    { securitySchemes: { "bad\0key": {} } },
+    { security: [{ oauth: ["\uD800"] }] },
+  ]) {
+    expect(() => cardRecord({ ...card, ...patch }, uri, "")).toThrow("Stored text");
+  }
+  const description = "🌐 literal \\u0000";
+  expect(cardRecord({ ...card, description, unused: "\0" }, uri, "")).toMatchObject({ description });
+});
+
+test("rejects embedded NUL in flag details and operator notes before any registry update", async () => {
+  await seed();
+  const path = `/api/agents/${agentId}`;
+  const report = (details: string) => request(path + "/flag", "POST", { agent_id: agentId, details });
+  const note = (notes: string) => request(path + "/notes", "PATCH", { notes }, admin);
+  expect((await report("bad\0text")).status).toBe(400);
+  expect((await note("bad\0text")).status).toBe(400);
+  expect(await env.DB.prepare("SELECT flag_count, maintainer_notes FROM agents").first())
+    .toEqual({ flag_count: 0, maintainer_notes: null });
+  expect(await env.DB.prepare("SELECT count(*) n FROM agent_flags").first()).toEqual({ n: 0 });
+  const literal = "🌐 \\u0000";
+  expect((await report(literal)).status).toBe(201);
+  expect((await note(literal)).status).toBe(200);
+  expect(await env.DB.prepare("SELECT details FROM agent_flags").first("details")).toBe(literal);
+  expect(await env.DB.prepare("SELECT maintainer_notes FROM agents").first("maintainer_notes")).toBe(literal);
+});
+
 test("card metadata fits PostgreSQL rollback columns by Unicode character count", () => {
   const name = "🌐".repeat(255), author = "🌱".repeat(255);
   const protocolVersion = "1".repeat(20), version = "2".repeat(50);

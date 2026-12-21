@@ -1,3 +1,4 @@
+import { checkStoredText } from "./stored-text";
 import { adminAsset, requireAccess } from "./access";
 import { scheduled, queue, type HealthJob } from "./health-worker";
 import { mcp } from "./mcp";
@@ -239,6 +240,7 @@ async function api(request: Request, url: URL, env: Env, ctx: ExecutionContext):
     if (method === "PATCH" && action === "notes") {
       await admin(request, env);
       const body = await payload(request), notes = optionalString(body, "notes");
+      checkStoredText(notes);
       const updated = await db.prepare("UPDATE agents SET maintainer_notes = ? WHERE id = ? RETURNING id").bind(notes, id).first();
       return updated ? Response.json({ message: "Maintainer notes updated", maintainer_notes: notes }) : readResult(null);
     }
