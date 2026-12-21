@@ -170,3 +170,51 @@ class ReverseRecoveryTest(unittest.IsolatedAsyncioTestCase):
         self.args.counts = self.args.export = None
         with self.assertRaises(FileExistsError):
             await recover(self.pg, self.args)
+
+    async def test_stdin_freeze(self):
+        import final_delta
+        import freeze_export
+        from reverse_recovery import digest
+
+        args = self.args
+        root = args.baseline.parent
+
+        async def run(database, env=None):
+            proc = await asyncio.create_subprocess_exec(
+                sys.executable, "-B", "-", stdin=asyncio.subprocess.PIPE,
+                env=env or {"DATABASE_URL_OVERRIDE": os.environ["TEST_DATABASE_URL"]},
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            data, error = await proc.communicate(freeze_export.program(database, args.schema).encode())
+            return proc.returncode, data, error
+
+        status, data, error = await run("wrong_database")
+        self.assertNotEqual(status, 0)
+        self.assertEqual(error, b"Frozen export failed. Discard partial file.\n")
+        await self.pg.execute("UPDATE agents SET description='private example', hidden=true")
+        from urllib.parse import unquote, urlsplit
+        source = urlsplit(os.environ["TEST_DATABASE_URL"])
+        params = None
+        if source.hostname and source.username and source.password and not source.query:
+            params = {"DB_HOST": source.hostname, "DB_PORT": str(source.port or 5432),
+                      "DB_NAME": args.database, "DB_USER": unquote(source.username),
+                      "DB_PASSWORD": unquote(source.password)}
+        status, data, error = await run(args.database, params)
+        self.assertEqual((status, error), (0, b""))
+        archive, frozen = root / "stream.gz", root / "frozen"
+        archive.write_bytes(data[:-4])
+        archive.chmod(0o600)
+        with self.assertRaises(EOFError):
+            freeze_export.unpack(archive, frozen)
+        self.assertFalse(frozen.exists())
+        archive.write_bytes(data)
+        proof = freeze_export.unpack(archive, frozen)
+        delta = final_delta.prepare(args.baseline, frozen, root / "delta")
+        self.assertTrue(delta["chunks"])
+        args.baseline = frozen
+        args.evidence = frozen / "evidence.json"
+        evidence = json.loads(args.evidence.read_text())
+        self.assertEqual(proof, digest(evidence))
+        self.assertIn("confirm", await recover(self.pg, args))
+        args.mode, args.counts, args.export = "freeze", None, None
+        args.evidence = root / "independent.json"
+        self.assertEqual(await recover(self.pg, args), {"frozen": proof})

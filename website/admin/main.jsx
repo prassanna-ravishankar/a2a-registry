@@ -2,7 +2,6 @@ import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import './reader.css';
 
-const snapshot = import.meta.env.VITE_REGISTRY_SNAPSHOT;
 const states = { open: 'Open', follow_up: 'Follow up', reviewed: 'Reviewed' };
 const formatter = new Intl.DateTimeFormat('en-GB', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC' });
 
@@ -101,6 +100,7 @@ function CaseDetails({ item, onChange, onSave, onReload, onBack, saving, error }
 }
 
 function Console() {
+  const [loadedAt, setLoadedAt] = useState(null);
   const [agents, setAgents] = useState(null);
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState('all');
@@ -123,6 +123,7 @@ function Console() {
       if (!selected) {
         if (!Array.isArray(data.agents)) throw new Error();
         setAgents(data.agents);
+        setLoadedAt(new Date().toISOString());
       } else {
         if (data.agent?.id !== selected || !Array.isArray(data.flags)) throw new Error();
         const original = { state: data.state, note: data.note ?? '' };
@@ -193,7 +194,7 @@ function Console() {
   return <>
     <header className="top">
       <strong><b>A2A</b> Registry</strong>
-      <span>Snapshot <Time value={snapshot} /></span>
+      {loadedAt && <span>Queue loaded <Time value={loadedAt} /></span>}
     </header>
     <main className={selected ? 'has-detail' : ''}>
       <section className="queue" aria-label="Moderation queue">

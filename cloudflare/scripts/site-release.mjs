@@ -56,12 +56,19 @@ export function fingerprint(version, database) {
   return JSON.stringify([script.etag, byName.has('POSTHOG_API_KEY')]);
 }
 
-async function api(path, body) {
+async function api(path, body, attempt = 0) {
   const response = await fetch('https://api.cloudflare.com/client/v4' + path, {
     method: body ? 'POST' : 'GET', body: body && JSON.stringify(body), redirect: 'error',
     headers: { authorization: 'Bearer ' + process.env.CLOUDFLARE_API_TOKEN, 'content-type': 'application/json' },
     signal: AbortSignal.timeout(60000),
   });
+  // A freshly uploaded version can briefly return 404 on the read API.
+  // Never retry promotion, purge, or any other mutation.
+  if (!body && response.status === 404 && path.includes('/versions/') && attempt < 4) {
+    await response.body?.cancel();
+    await sleep(1000 * (2 ** attempt));
+    return api(path, body, attempt + 1);
+  }
   check(response.ok, 'Cloudflare API failed: HTTP ' + response.status);
   const data = await response.json();
   check(data.success === true, 'Cloudflare API refused request');

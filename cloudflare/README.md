@@ -234,11 +234,11 @@ Repeat the four-table export to a fresh file and run `python3 scripts/full_trans
 
 ### Read-only migration dashboard
 
-The separate admin Worker serves a review queue. Registry data comes from a read-only snapshot. Private notes and triage status persist across devices in a separate database.
-Build from website/ with a snapshot label matching the verified D1 watermark.
+The separate admin Worker serves a review queue. Registry data is read from private D1. The console shows when the queue was loaded. Private notes and triage status persist across devices in a separate database.
+Build from website/ after verifying the private D1 binding.
 
 ```sh
-VITE_REGISTRY_SNAPSHOT='20 Dec 2026, 12:16 UTC' ./node_modules/.bin/vite build --config admin/vite.config.js
+./node_modules/.bin/vite build --config admin/vite.config.js
 ```
 
 Deploy src/admin-reader.ts as a2a-registry-admin with the private D1 binding,
@@ -253,4 +253,4 @@ matching Origin, X-Registry-Action set to triage, JSON state, note and the
 last read revision. HTTP 409 requires reloading the case. A triage save
 never changes public visibility, review decisions or the registry snapshot.
 Keep the admin hostname behind the single-owner Access application and
-update the snapshot label together with the data source.
+verify the queue load timestamp and the data source together.
