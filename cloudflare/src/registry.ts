@@ -353,13 +353,14 @@ export async function skillCounts(db: D1Database, limit: number) {
   return rows.results;
 }
 
-export async function stats(db: D1Database) {
+export async function stats(db: D1Database, visibleOnly = false) {
   const overview = await db.prepare(`SELECT count(*) total_agents,
     count(*) FILTER (WHERE id IN (SELECT agent_id FROM health_checks WHERE checked_at > ?1 AND success = 1)) healthy_agents,
     count(*) FILTER (WHERE created_at > ?2) new_agents_this_week,
     count(*) FILTER (WHERE created_at > ?3) new_agents_this_month,
     (SELECT count(DISTINCT json_extract(s.value, '$.id')) FROM agents, json_each(skills) s WHERE ${visible}) total_skills,
-    (SELECT coalesce(round(avg(response_time_ms)), 0) FROM health_checks WHERE checked_at > ${last24} AND success = 1) avg_response_time_ms
+    (SELECT coalesce(round(avg(response_time_ms)), 0) FROM health_checks WHERE checked_at > ${last24} AND success = 1
+      ${visibleOnly ? `AND agent_id IN (SELECT id FROM agents WHERE ${visible})` : ""}) avg_response_time_ms
     FROM agents WHERE ${visible}`).bind(timeAgo(1 / 24), timeAgo(7), timeAgo(30)).first<{
       total_agents: number; healthy_agents: number; new_agents_this_week: number;
       new_agents_this_month: number; total_skills: number; avg_response_time_ms: number;
@@ -368,14 +369,14 @@ export async function stats(db: D1Database) {
     trending_skills: await skillCounts(db, 10), generated_at: naiveTime() };
 }
 
-export async function registrySnapshot(db: D1Database) {
-  const agents = await snapshotAgents(db);
+export async function registrySnapshot(db: D1Database, listing?: Awaited<ReturnType<typeof snapshotAgents>>) {
+  const agents = listing ?? await snapshotAgents(db);
   return {
     generated_at: timestamp(),
     total: agents.length,
     agents,
     uptime: await uptimeSummaries(db, agents.map(agent => agent.id), 30),
-    stats: await stats(db),
+    stats: await stats(db, listing !== undefined),
     categories: await categories(db),
   };
 }

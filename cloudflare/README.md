@@ -117,6 +117,18 @@ Astro receives a temporary projection and an allowlisted environment. Optional p
 
 Pass only the successful assets directory to a separate release job. Keep Worker-first routing and the previous asset version for rollback. The refresh scheduler, hosted read identity, deployment and cache purge require separate setup. After switching versions verify that the removed page returns 404 and the sitemap and snapshot match the new watermark.
 
+### Hourly refresh after cutover
+
+Keep one refresh running at a time, at minute 17 UTC each hour. In a clean checkout install both dependency trees before injecting credentials. Give only the following command the account ID (`CLOUDFLARE_ACCOUNT_ID`), private database UUID (`REGISTRY_PRIVATE_D1_ID`) and dedicated D1 Read token (`REGISTRY_D1_READ_TOKEN`). Do not supply Worker deployment or administrator credentials.
+
+```sh
+node --experimental-strip-types scripts/build-website.mjs --d1 --output "$RELEASE/assets"
+```
+
+The reader verifies the private database identity, walks visible listings 50 at a time and builds public health summaries. The REST reads are separate queries. Listing IDs, update timestamps and moderation revisions must agree before reading, before building and after building. Changed listings, incomplete pages or failed requests stop the release. Retry with a fresh output directory. Health windows reflect the time of each query.
+
+Hand only the new assets directory to the separate publisher. Replace the whole asset version, retain the previous version and purge stale page and sitemap caches. The command creates an artifact only. Scheduling, credential provisioning and publishing are external steps. Run `python3 scripts/test_site_build.py` for the offline mock D1 and Astro regression.
+
 ### Hello World demo
 
 From `cloudflare/`, run `npm exec -- wrangler dev --local --config wrangler.hello.jsonc --ip 127.0.0.1 --port 8788`. The demo serves `/health`, `/.well-known/agent-card.json` and JSON-RPC at `/`. The agent card advertises the configured `AGENT_URL`, which is loopback for local development. Set this to `https://hello.a2aregistry.org` in the hosted configuration.
