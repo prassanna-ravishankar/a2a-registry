@@ -4,11 +4,13 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { refresh } from './d1-refresh.mjs';
 import { registrySnapshot, visible } from '../src/registry.ts';
 
 const website = fileURLToPath(new URL('../../website/', import.meta.url));
 const { values } = parseArgs({ options: {
   'private-dir': { type: 'string' },
+  d1: { type: 'boolean' },
   output: { type: 'string' },
 } });
 
@@ -90,26 +92,28 @@ async function build(snapshot, dir, out) {
 const dir = await mkdtemp(join(tmpdir(), 'registry-build-'));
 try {
   if (Object.keys(values).length) {
-    if (!values['private-dir'] || !values.output) throw new Error('Supply both --private-dir and --output');
+    if (Boolean(values['private-dir']) === Boolean(values.d1) || !values.output)
+      throw new Error('Supply --output and either --private-dir or --d1');
     // A successful build becomes a new release. Never overlay a previous
     // asset tree, where a hidden agent's old page could survive.
     const out = resolve(values.output);
     if ((await readdir(website)).some(name => /^\.env(?:$|\.(?:local|production|production\.local)$)/.test(name))) {
       throw new Error('Use a clean website checkout without local environment files');
     }
-    const source = await realpath(values['private-dir']);
-    if (source.startsWith(await realpath(website) + sep)) throw new Error('Keep private data outside the website');
-    const snapshot = await privateSnapshot(source);
+    const source = values.d1 ? null : await realpath(values['private-dir']);
+    if (source?.startsWith(await realpath(website) + sep)) throw new Error('Keep private data outside the website');
+    const { snapshot, verify } = values.d1 ? await refresh() : { snapshot: await privateSnapshot(source) };
     if (!snapshot.total || snapshot.total !== snapshot.stats.total_agents ||
         snapshot.agents.some(agent => agent.hidden || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(agent.id))) {
       throw new Error('Invalid public listing set');
     }
     await mkdir(dirname(out), { recursive: true });
     const parent = await realpath(dirname(out));
-    if (parent === source || parent.startsWith(source + sep)) throw new Error('Keep assets separate from private data');
+    if (source && (parent === source || parent.startsWith(source + sep))) throw new Error('Keep assets separate from private data');
     const staging = await mkdtemp(join(dirname(out), '.site-'));
     try {
       await build(snapshot, dir, join(staging, 'assets'));
+      await verify?.();
       await mkdir(out);
       try {
         await rename(join(staging, 'assets'), out);

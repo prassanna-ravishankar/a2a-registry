@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from contextlib import closing
 from pathlib import Path
+from uuid import UUID
 
 import full_transfer
 import site_parity
@@ -35,6 +36,54 @@ class SiteBuildTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("0 registry API requests", result.stdout)
         return out
+
+    def test_hourly_d1_refresh(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "synthetic.sqlite"
+
+            def build(name, mode=""):
+                output = root / name
+                result = subprocess.run(
+                    ["node", "--experimental-strip-types", "--import", "./scripts/d1-fixture.mjs",
+                     "scripts/build-website.mjs", "--d1", "--output", output],
+                    cwd=ROOT, capture_output=True, text=True,
+                    env={"PATH": os.environ["PATH"], "HOME": directory, "TEST_SQLITE": str(source),
+                         "TEST_MODE": mode, "CLOUDFLARE_ACCOUNT_ID": "a" * 32,
+                         "REGISTRY_PRIVATE_D1_ID": KEEP, "REGISTRY_D1_READ_TOKEN": "SYNTHETIC_READ_TOKEN"},
+                )
+                if mode:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("Wrong registry" if mode == "shadow" else "Listing revisions changed", result.stderr)
+                    self.assertFalse(output.exists())
+                else:
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertIn("0 registry API requests", result.stdout)
+                return output
+
+            with closing(sqlite3.connect(source)) as db:
+                for path in sorted((ROOT / "migrations").glob("*.sql")):
+                    db.executescript(path.read_text())
+                for key in (KEEP, REMOVE, HELD, *(str(UUID(int=n)) for n in range(1, 51))):
+                    add_agent(db, key, "https://example.test/" + key)
+                db.execute("UPDATE agents SET review_status='pending' WHERE id=?", (HELD,))
+                db.executemany("INSERT INTO health_checks(agent_id,success,response_time_ms) VALUES (?,1,?)",
+                               [(KEEP, 12), (HELD, 9999)])
+                db.commit()
+                first = build("first")
+                db.execute("UPDATE agents SET hidden=1 WHERE id NOT IN (?,?)", (KEEP, HELD))
+                db.commit()
+                second = build("second")
+                self.assertEqual(len(list(site_parity.sitemap_ids(first))), 52)
+                self.assertTrue((first / "agents" / REMOVE / "index.html").exists())
+                self.assertEqual([p.name for p in (second / "agents").iterdir()], [KEEP])
+                self.assertEqual(list(site_parity.sitemap_ids(second)), [KEEP])
+                for path in second.rglob("*"):
+                    if path.is_file():
+                        for marker in (REMOVE, HELD, "SYNTHETIC_READ_TOKEN"):
+                            self.assertNotIn(marker.encode(), path.read_bytes())
+                build("invalid", "shadow")
+                build("stale", "drift")
 
     def test_removed_listing(self):
         with tempfile.TemporaryDirectory() as directory, closing(sqlite3.connect(":memory:")) as db:
