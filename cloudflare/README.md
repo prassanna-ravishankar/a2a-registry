@@ -127,7 +127,15 @@ node --experimental-strip-types scripts/build-website.mjs --d1 --output "$RELEAS
 
 The reader verifies the private database identity, walks visible listings 50 at a time and builds public health summaries. The REST reads are separate queries. Listing IDs, update timestamps and moderation revisions must agree before reading, before building and after building. Changed listings, incomplete pages or failed requests stop the release. Retry with a fresh output directory. Health windows reflect the time of each query.
 
-Hand only the new assets directory to the separate publisher. Replace the whole asset version, retain the previous version and purge stale page and sitemap caches. The command creates an artifact only. Scheduling, credential provisioning and publishing are external steps. Run `python3 scripts/test_site_build.py` for the offline mock D1 and Astro regression.
+Hand only the new assets directory to the separate publisher. Replace the whole asset version, retain the previous version and purge stale page and sitemap caches. The command creates an artifact only. The optional GitHub workflow below handles publication. Run `python3 scripts/test_site_build.py` for the offline mock D1 and Astro regression.
+
+#### Enable the GitHub refresh
+
+`refresh-cloudflare-site.yml` runs on main at minute 17 or by manual dispatch, under the production environment and `deploy-production` lock. Keep `CF_SITE_REFRESH_ENABLED` unset until Google refresh is paused and the public site is active with `WRITE_FENCE=0`. Set repository variables `REGISTRY_PRIVATE_D1_ID` and `CF_SITE_APPROVED_SHA` to the verified private database and exact reviewed main commit. Provision `REGISTRY_D1_READ_TOKEN` in production and the existing `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` secrets. The latter must support Worker versions and deployments, zone lookup and purge. Optional `VITE_POSTHOG_KEY` is public browser configuration. Enable with the exact repository value `CF_SITE_REFRESH_ENABLED=true` and dispatch once.
+
+The job checks generated pages, sitemap and snapshot against the public projection. Wrangler uploads an inactive version with the existing secrets and variables preserved. The job rechecks visible IDs and timestamps, Worker script ETag, runtime, exact database and binding names, fence and active deployment before promotion. It leaves routes and schedules unchanged. Promotion purges the registry zone cache and checks the public home, API health, sitemap index, snapshot and a listing. A failed post-promotion check requires inspection of the live version. The job logs the prior version for rollback.
+
+Before a fence, manual release or rollback, disable the job and drain pending and running refreshes. External operators must observe the same exclusion window. An API preflight cannot prevent concurrent writes by an outside deployer after the final check. Update the approved SHA after a reviewed main change and verify the site Worker code independently before re-enabling refresh.
 
 ### Hello World demo
 

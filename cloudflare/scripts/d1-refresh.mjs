@@ -68,3 +68,13 @@ export async function refresh() {
   await verify();
   return { snapshot, verify };
 }
+
+// Recheck the staged version after upload while the deploy token is absent.
+export async function assertCurrent(snapshot) {
+  const db = await reader();
+  const result = await db.prepare(`SELECT id, updated_at FROM agents WHERE ${visible} ORDER BY id`).all();
+  const staged = new Map(snapshot.agents.map(agent => [agent.id, agent.updated_at]));
+  if (!staged.size || staged.size !== snapshot.total || result.results.length !== staged.size ||
+      result.results.some(row => staged.get(row.id) !== row.updated_at.replace(/\.000000Z$/, 'Z')))
+    throw new Error('Public listings changed after upload');
+}

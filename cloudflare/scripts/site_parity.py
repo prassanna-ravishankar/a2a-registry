@@ -138,6 +138,10 @@ class AgentPage(HTMLParser):
 def check(site, directory, origin=None, pages=None):
     expected, withheld, watermark = visibility(directory)
     rows, page_count = api_rows(origin, pages)
+    return check_artifacts(site, expected, withheld, watermark, rows, page_count)
+
+
+def check_artifacts(site, expected, withheld, watermark, rows, page_count):
     require(site.is_dir() and not any(path.is_symlink() for path in site.rglob("*")))
     snapshot = json.loads((site / "registry-snapshot.json").read_text())
     counts = {"expected": len(expected), "withheld": len(withheld), "api_pages": page_count}

@@ -7,7 +7,7 @@
   },
   "scripts": {
     "test": "vitest run",
-    "posttest": "node --test scripts/check-health-config.mjs",
+    "posttest": "node --test scripts/check-health-config.mjs scripts/check-site-release.mjs",
     "build:website": "node --experimental-strip-types scripts/build-website.mjs",
     "dev": "wrangler dev --local",
     "db:migrate": "wrangler d1 migrations apply DB --local",

@@ -9,7 +9,7 @@ const id = process.env.REGISTRY_PRIVATE_D1_ID;
 const url = 'https://api.cloudflare.com/client/v4/accounts/' + process.env.CLOUDFLARE_ACCOUNT_ID + '/d1/database/' + id;
 const original = cp.execFileSync;
 cp.execFileSync = (command, args, options) => {
-  assert.equal(command, 'npm');
+  assert.ok(['npm', 'python3'].includes(command));
   assert.equal(options.env.REGISTRY_D1_READ_TOKEN, undefined);
   assert.equal(options.env.CLOUDFLARE_ACCOUNT_ID, undefined);
   assert.equal(options.env.TEST_SQLITE, undefined);

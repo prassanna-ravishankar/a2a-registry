@@ -113,7 +113,11 @@ try {
     const staging = await mkdtemp(join(dirname(out), '.site-'));
     try {
       await build(snapshot, dir, join(staging, 'assets'));
-      await verify?.();
+      if (verify) {
+        execFileSync('python3', ['scripts/check-projection.py', join(staging, 'assets'), join(dir, 'snapshot.json')],
+          { stdio: 'inherit', env: { PATH: process.env.PATH } });
+        await verify();
+      }
       await mkdir(out);
       try {
         await rename(join(staging, 'assets'), out);
