@@ -59,12 +59,17 @@ export async function meter(db: D1Database, limits: Limit[], cost: number) {
     { "Retry-After": String(windows[refused] - now) });
 }
 
-export function clientKey(request: Request) {
+// PostgreSQL restores this column as nullable INET. Only metering needs a
+// shared bucket for callers without a usable connecting address.
+export function clientAddress(request: Request) {
   const raw = request.headers.get("CF-Connecting-IP")?.trim() ?? "";
-  if (!ipaddr.isValid(raw)) return "unknown";
+  if (!ipaddr.isValid(raw)) return null;
   const ip = ipaddr.process(raw);
   if (ip instanceof ipaddr.IPv6) return ipaddr.IPv6.networkAddressFromCIDR(ip.toString() + "/64").toString() + "/64";
   return ip.toString();
+}
+export function clientKey(request: Request) {
+  return clientAddress(request) ?? "unknown";
 }
 export function meterClient(db: D1Database, request: Request, operation: string) {
   const client = clientKey(request);

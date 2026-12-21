@@ -198,13 +198,31 @@ test.each([{ cardUrl: "http://api.agent.example/rpc" }, { downgrade: true }])(
 test("records a valid flag and rate limits further requests across Worker requests", async () => {
   await seed();
   for (let i = 0; i < 5; i++) {
-    const response = await request(`/api/agents/${agentId}/flag`, "POST", { agent_id: agentId, reason: "spam" });
+    const headers = i % 2 ? { "CF-Connecting-IP": "malformed" } : {};
+    const response = await request(`/api/agents/${agentId}/flag`, "POST", { agent_id: agentId, reason: "spam" }, headers);
     expect(response.status).toBe(201);
   }
   const response = await request(`/api/agents/${agentId}/flag`, "POST", { agent_id: agentId, reason: "spam" });
   expect(response.status).toBe(429);
   expect(Number(response.headers.get("retry-after"))).toBeGreaterThan(0);
   expect(await env.DB.prepare("SELECT flag_count FROM agents WHERE id = ?").bind(agentId).first("flag_count")).toBe(5);
+  expect(await env.DB.prepare("SELECT count(*) n FROM agent_flags WHERE ip_address IS NULL").first()).toEqual({ n: 5 });
+  expect(await env.DB.prepare("SELECT scope,used FROM rate_limit_counters").first()).toEqual({ scope: "flag:unknown", used: 5 });
+});
+
+test("reported addresses and metering keep the same IPv4 and IPv6 normalization", async () => {
+  await seed();
+  for (const address of ["192.0.2.1", "::ffff:192.0.2.1", "2001:db8::1234", "2001:db8::5678"]) {
+    const response = await request(`/api/agents/${agentId}/flag`, "POST", { agent_id: agentId },
+      { "CF-Connecting-IP": address });
+    expect(response.status).toBe(201);
+  }
+  expect(await env.DB.prepare("SELECT ip_address FROM agent_flags ORDER BY id").raw()).toEqual([
+    ["192.0.2.1"], ["192.0.2.1"], ["2001:db8::/64"], ["2001:db8::/64"],
+  ]);
+  expect(await env.DB.prepare("SELECT scope,used FROM rate_limit_counters ORDER BY scope").raw()).toEqual([
+    ["flag:192.0.2.1", 2], ["flag:2001:db8::/64", 2],
+  ]);
 });
 
 test("MCP tools read D1 and retain the untrusted metadata label", async () => {

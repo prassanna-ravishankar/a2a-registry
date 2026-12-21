@@ -2,7 +2,7 @@ import type { AccessConfig } from "./access";
 import type { WriteFence } from "./write-fence";
 import { Role, TaskState, type Part } from "@a2a-js/sdk";
 import { AgentNetworkError, ApiError, agentUrl, fetchCard, plainHttp, sendAgentMessage, type Card } from "./outbound";
-import { clientKey, jevLimits, meter, meterClient, recheck, refresh, registration } from "./limits";
+import { clientAddress, clientKey, jevLimits, meter, meterClient, recheck, refresh, registration } from "./limits";
 import { assess, held } from "./moderation";
 import { capabilities, getAgent, publicAgent, skill, timestamp, visible, type AgentRow } from "./registry";
 import { normalizeCard, object, validateCard } from "./cards";
@@ -373,7 +373,7 @@ export async function flagAgent(db: D1Database, request: Request, id: string, re
   await meterClient(db, request, "flag");
   if (!await load(db, id)) throw new ApiError(500, "Internal server error");
   await db.batch([
-    db.prepare("INSERT INTO agent_flags (agent_id,reason,ip_address,details) VALUES (?,?,?,?)").bind(id, reason, clientKey(request), details),
+    db.prepare("INSERT INTO agent_flags (agent_id,reason,ip_address,details) VALUES (?,?,?,?)").bind(id, reason, clientAddress(request), details),
     db.prepare("UPDATE agents SET flag_count = flag_count + 1 WHERE id = ?").bind(id),
   ]);
   return Response.json({ message: "Flag recorded" }, { status: 201 });
