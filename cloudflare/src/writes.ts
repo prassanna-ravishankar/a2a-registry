@@ -1,14 +1,17 @@
+import { checkStoredText } from "./stored-text";
+import type { AccessConfig } from "./access";
+import type { WriteFence } from "./write-fence";
 import { Role, TaskState, type Part } from "@a2a-js/sdk";
 import { AgentNetworkError, ApiError, agentUrl, fetchCard, plainHttp, sendAgentMessage, type Card } from "./outbound";
-import { clientKey, jevLimits, meter, meterClient, recheck, refresh, registration } from "./limits";
+import { clientAddress, clientKey, jevLimits, meter, meterClient, recheck, refresh, registration } from "./limits";
 import { assess, held } from "./moderation";
-import { capabilities, getAgent, skill, timestamp, visible, type AgentRow } from "./registry";
+import { capabilities, getAgent, publicAgent, skill, timestamp, visible, type AgentRow } from "./registry";
 import { normalizeCard, object, validateCard } from "./cards";
 import probeNotes from "./contracts/probe-notes.json";
 
-export interface Env {
+export interface Env extends AccessConfig, WriteFence {
   DB: D1Database;
-  ADMIN_API_KEY?: string;
+  ACCESS_OPERATOR_AUD?: string;
   JEV_API_KEY?: string;
   ASSETS?: Fetcher;
   POSTHOG_API_KEY?: string;
@@ -83,11 +86,13 @@ export function cardRecord(card: Card, uri: string, fallback: string) {
       outputModes: item.outputModes === null ? null : strings(item.outputModes, "output modes", 50),
     });
   });
-  return {
-    protocolVersion: cardString(card.protocolVersion ?? first.protocolVersion, "protocolVersion", 100, "unknown"),
-    name: cardString(card.name, "name", 300), description: cardString(card.description, "description", 32768, ""),
-    author: cardString(provider?.organization?.trim() || fallback, "author", 300),
-    wellKnownURI: uri, url: optionalUrl(endpoint(card))!, version: cardString(card.version, "version", 100, "1.0.0"),
+  // D1 TEXT has no width limit. Keep the four bounded columns restorable
+  // into PostgreSQL (001_initial_schema.sql), including scheduled refreshes.
+  const record = {
+    protocolVersion: cardString(card.protocolVersion ?? first.protocolVersion, "protocolVersion", 20, "unknown"),
+    name: cardString(card.name, "name", 255), description: cardString(card.description, "description", 32768, ""),
+    author: cardString(provider?.organization?.trim() || fallback, "author", 255),
+    wellKnownURI: uri, url: optionalUrl(endpoint(card))!, version: cardString(card.version, "version", 50, "1.0.0"),
     provider, documentationUrl: optionalUrl(card.documentationUrl), iconUrl: optionalUrl(card.iconUrl),
     supportsAuthenticatedExtendedCard: (card.supportsAuthenticatedExtendedCard ?? flags.extendedAgentCard ?? null) as boolean | null,
     security: card.security ?? card.securityRequirements ?? null, securitySchemes: card.securitySchemes ?? null,
@@ -95,6 +100,9 @@ export function cardRecord(card: Card, uri: string, fallback: string) {
     defaultOutputModes: strings(card.defaultOutputModes, "output modes", 50, ["text/plain"]), skills,
     homepage: null, repository: null, license: null, pricing: null, contact: null,
   };
+  // Only the projected fields are stored. Ignore unused live extensions.
+  checkStoredText(record);
+  return record;
 }
 
 function cardColumns(record: ReturnType<typeof cardRecord>) {
@@ -109,6 +117,48 @@ function cardColumns(record: ReturnType<typeof cardRecord>) {
   };
 }
 
+// A background check can refresh declared metadata, never registry ownership.
+// A missing field on a partial live card must not replace a stored value.
+export async function scheduledReview(env: Env, row: AgentRow, raw: Card, conforming: boolean) {
+  if (!env.JEV_API_KEY || row.review_status === "rejected") return;
+  if (row.review_status !== "unscored" && row.jev_checked_at &&
+      Date.now() - Date.parse(row.jev_checked_at) < 6 * 3_600_000) return;
+
+  const stored = publicAgent(row);
+  const candidate: Card = { ...stored };
+  if (conforming) {
+    const live = normalizeCard(raw);
+    for (const key of ["name", "version", "description", "url", "protocolVersion", "documentationUrl", "iconUrl"]) {
+      if (key === "version" && !raw.version) continue;
+      const value = live[key];
+      if (typeof value === "string" && value.trim() && !(key === "protocolVersion" && value === "unknown"))
+        candidate[key] = value;
+    }
+    for (const key of ["provider", "securitySchemes", "capabilities"]) {
+      const value = live[key];
+      if (value && typeof value === "object" && !Array.isArray(value)) candidate[key] = value;
+    }
+    for (const key of ["security", "skills", "defaultInputModes", "defaultOutputModes"]) {
+      if (Array.isArray(live[key])) candidate[key] = live[key];
+    }
+    if (typeof live.supportsAuthenticatedExtendedCard === "boolean")
+      candidate.supportsAuthenticatedExtendedCard = live.supportsAuthenticatedExtendedCard;
+  }
+  const record = cardRecord(candidate, row.well_known_uri, row.author);
+  record.author = row.author;
+  const review = await assess(env.DB, env.JEV_API_KEY, record, raw, row);
+  if (!review) return;
+  const scored = "jev_card_sha256" in review;
+  if (row.jev_card_sha256 === null && row.review_status === null) {
+    if (!scored) return;
+    if (review.review_status === "pending") review.review_status = "flagged";
+  }
+  const changes = { ...(scored && conforming ? cardColumns(record) : {}), ...review };
+  return env.DB.prepare(`UPDATE agents SET ${Object.keys(changes).map(name => name + " = ?").join(", ")}
+    WHERE id = ? AND hidden = 0 AND review_revision = ? AND well_known_uri = ?`)
+    .bind(...Object.values(changes), row.id, row.review_revision, row.well_known_uri);
+}
+
 async function submittedCard(uri: string) {
   try {
     const card = normalizeCard(await fetchCard(uri, AbortSignal.timeout(20_000)));
@@ -120,7 +170,7 @@ async function submittedCard(uri: string) {
   }
 }
 
-async function runProbe(uri: string) {
+export async function runProbe(uri: string) {
   const start = Date.now(), signal = AbortSignal.timeout(25_000);
   let category: keyof typeof probeNotes = "WORKING";
   try {
@@ -324,10 +374,11 @@ export async function reviewAgent(db: D1Database, id: string, decision: "approve
 }
 
 export async function flagAgent(db: D1Database, request: Request, id: string, reason: string, details: string | null) {
+  checkStoredText(details);
   await meterClient(db, request, "flag");
   if (!await load(db, id)) throw new ApiError(500, "Internal server error");
   await db.batch([
-    db.prepare("INSERT INTO agent_flags (agent_id,reason,ip_address,details) VALUES (?,?,?,?)").bind(id, reason, clientKey(request), details),
+    db.prepare("INSERT INTO agent_flags (agent_id,reason,ip_address,details) VALUES (?,?,?,?)").bind(id, reason, clientAddress(request), details),
     db.prepare("UPDATE agents SET flag_count = flag_count + 1 WHERE id = ?").bind(id),
   ]);
   return Response.json({ message: "Flag recorded" }, { status: 201 });
@@ -339,16 +390,22 @@ export async function checkAgent(db: D1Database, request: Request, id: string) {
   if (!row) throw missingAgent();
   await meter(db, recheck(id), 1);
   const result = await runProbe(row.well_known_uri);
+  await probeUpdate(db, row, result).run();
+  const { note, ...task_conformance } = result;
+  return Response.json({ id, task_conformance, note });
+}
+
+export function probeUpdate(db: D1Database, row: AgentRow, result: Awaited<ReturnType<typeof runProbe>>, scheduledAt?: string) {
   const columns = probeColumns(result);
+  // Use the daily slot so normal queue latency never skips the next day.
+  if (scheduledAt && columns.task_conformance_checked_at) columns.task_conformance_checked_at = scheduledAt;
   const current = row.maintainer_notes?.trim();
   const recovery = !!current && (Object.values(probeNotes).includes(current) ||
     current === "Agent's gRPC/protobuf response includes a field not defined in the A2A schema. Align response with the latest A2A spec.");
-  await db.prepare(`UPDATE agents SET ${Object.keys(columns).map(key => key + " = ?").join(", ")},
+  return db.prepare(`UPDATE agents SET ${Object.keys(columns).map(key => key + " = ?").join(", ")},
     maintainer_notes = CASE WHEN ? AND maintainer_notes IS ? THEN ? ELSE maintainer_notes END
-    WHERE id = ? AND review_revision = ?`)
-    .bind(...Object.values(columns), Number(recovery), row.maintainer_notes, result.note, id, row.review_revision).run();
-  const { note, ...task_conformance } = result;
-  return Response.json({ id, task_conformance, note });
+    WHERE id = ? AND review_revision = ? AND hidden = 0 AND task_conformance_checked_at IS ?`)
+    .bind(...Object.values(columns), Number(recovery), row.maintainer_notes, result.note, row.id, row.review_revision, row.task_conformance_checked_at);
 }
 
 function partsText(parts: Part[] = []) {

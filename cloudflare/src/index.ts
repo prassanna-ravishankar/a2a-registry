@@ -1,6 +1,10 @@
+import { checkStoredText } from "./stored-text";
+import { adminAsset, requireAccess } from "./access";
+import { scheduled, queue, type HealthJob } from "./health-worker";
 import { mcp } from "./mcp";
+import { writesPaused } from "./write-fence";
 import { ApiError } from "./outbound";
-import { categories, categorySlugs, getAgent, health, listAgents, snapshotAgents, stats, timestamp, uptime, uptimeSummaries } from "./registry";
+import { categories, categorySlugs, getAgent, health, listAgents, registrySnapshot, stats, uptime } from "./registry";
 import { changeAgent, chat, checkAgent, flagAgent, preview, register, restoreAgent, reviewAgent, type Env } from "./writes";
 import { object } from "./cards";
 import { InvalidRequest, validateSubmission, type ValidationIssue } from "./submission";
@@ -88,12 +92,16 @@ function queryBool(params: URLSearchParams, key: string) {
 }
 
 async function admin(request: Request, env: Env) {
-  const key = request.headers.get("X-Admin-Key");
-  if (!env.ADMIN_API_KEY || !key) throw new ApiError(403, "Forbidden");
-  const encoder = new TextEncoder();
-  const [expected, supplied] = await Promise.all([env.ADMIN_API_KEY, key].map(value =>
-    crypto.subtle.digest("SHA-256", encoder.encode(value))));
-  if (!crypto.subtle.timingSafeEqual(expected, supplied)) throw new ApiError(403, "Forbidden");
+  // The reader's Access session must never authorize operator endpoints.
+  const audience = env.ACCESS_OPERATOR_AUD;
+  if (!audience || audience === env.ACCESS_AUD) throw new ApiError(403, "Forbidden");
+  if (request.method !== "GET") {
+    const origin = request.headers.get("Origin");
+    if ((origin !== null && origin !== new URL(request.url).origin) ||
+        request.headers.get("X-Registry-Action") !== "moderate")
+      throw new ApiError(403, "Forbidden");
+  }
+  await requireAccess(request, { ACCESS_TEAM_DOMAIN: env.ACCESS_TEAM_DOMAIN, ACCESS_AUD: audience });
 }
 
 function readResult(value: unknown) {
@@ -123,24 +131,31 @@ function track(env: Env, ctx: ExecutionContext, endpoint: string, id?: string) {
   }).then(response => response.body?.cancel()).catch(() => {}));
 }
 
-async function snapshot(db: D1Database) {
-  const agents = await snapshotAgents(db);
-  return Response.json({ generated_at: timestamp(), total: agents.length, agents,
-    uptime: await uptimeSummaries(db, agents.map(agent => agent.id), 30),
-    stats: await stats(db), categories: await categories(db) }, { headers: { "cache-control": "no-store" } });
-}
-
 async function api(request: Request, url: URL, env: Env, ctx: ExecutionContext): Promise<Response> {
   const { DB: db } = env;
   const { pathname, searchParams } = url;
   const method = request.method;
+  // Before parsing, metering, telemetry or outbound calls. MCP POSTs are reads.
+  if (env.WRITE_FENCE === "1" && (pathname === "/api" || pathname.startsWith("/api/")) &&
+      !["GET", "HEAD", "OPTIONS"].includes(method)) return writesPaused();
   if (pathname === "/mcp" || pathname === "/api") return new Response(null, {
     status: 307, headers: { location: pathname + "/" + url.search },
   });
   if (pathname === "/mcp/") return mcp(request, db);
   if (pathname === "/.well-known/ai-plugin.json" && method === "GET") return Response.json(discovery.plugin);
   if (pathname === "/llms.txt" && method === "GET") return new Response(discovery.llms);
-  if (!pathname.startsWith("/api/")) return env.ASSETS ? env.ASSETS.fetch(request) : new Response("Not Found", { status: 404 });
+  if (!pathname.startsWith("/api/")) {
+    if (!env.ASSETS) return new Response("Not Found", { status: 404 });
+    if (pathname === "/agents" || pathname === "/agents/") return new Response(null, {
+      status: 301, headers: { location: "/" },
+    });
+    if (!adminAsset(pathname)) return env.ASSETS.fetch(request);
+    await requireAccess(request, env);
+    const asset = await env.ASSETS.fetch(request);
+    const response = new Response(asset.body, asset);
+    response.headers.set("cache-control", "private, no-store");
+    return response;
+  }
 
   if (method === "GET") {
     switch (pathname) {
@@ -166,7 +181,9 @@ async function api(request: Request, url: URL, env: Env, ctx: ExecutionContext):
           conformance: searchParams.get("conformance") ?? undefined,
         }));
       }
-      case "/api/admin/snapshot": await admin(request, env); return snapshot(db);
+      case "/api/admin/snapshot":
+        await admin(request, env);
+        return Response.json(await registrySnapshot(db), { headers: { "cache-control": "no-store" } });
       case "/api/admin/flags": {
         await admin(request, env);
         const rows = await db.prepare(`SELECT f.*, a.name AS agent_name FROM agent_flags f
@@ -223,6 +240,7 @@ async function api(request: Request, url: URL, env: Env, ctx: ExecutionContext):
     if (method === "PATCH" && action === "notes") {
       await admin(request, env);
       const body = await payload(request), notes = optionalString(body, "notes");
+      checkStoredText(notes);
       const updated = await db.prepare("UPDATE agents SET maintainer_notes = ? WHERE id = ? RETURNING id").bind(notes, id).first();
       return updated ? Response.json({ message: "Maintainer notes updated", maintainer_notes: notes }) : readResult(null);
     }
@@ -269,6 +287,8 @@ function preflight(request: Request, origin: string) {
 }
 
 export default {
+  scheduled,
+  queue,
   async fetch(request: Request, env: Env, ctx: ExecutionContext) {
     const url = new URL(request.url);
     const origin = request.headers.get("origin");
@@ -286,6 +306,8 @@ export default {
         response = Response.json({ detail: "Internal server error" }, { status: 500 });
       }
     }
+    if (response.ok && url.pathname.startsWith("/api/") && request.headers.has("Cf-Access-Jwt-Assertion"))
+      response.headers.set("cache-control", "no-store");
     if (origin && corsOrigins.has(origin) && url.pathname.startsWith("/api/")) {
       response = new Response(response.body, response);
       response.headers.set("access-control-allow-origin", origin);
@@ -294,4 +316,4 @@ export default {
     }
     return response;
   },
-} satisfies ExportedHandler<Env>;
+} satisfies ExportedHandler<Env & { HEALTH_QUEUE: Queue<HealthJob> }, HealthJob>;

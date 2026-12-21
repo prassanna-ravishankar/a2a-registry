@@ -2,6 +2,7 @@ import { Role, type SendMessageRequest } from "@a2a-js/sdk";
 import { ClientFactory, DefaultAgentCardResolver, JsonRpcTransportFactory, RestTransportFactory } from "@a2a-js/sdk/client";
 import ipaddr from "ipaddr.js";
 import { parseCardJson } from "./canonical";
+import { agentHttpError } from "./registry";
 import { normalizeCard, type Card } from "./cards";
 export type { Card } from "./cards";
 
@@ -145,7 +146,7 @@ export async function sendAgentMessage(card: Card, message: string, context_id: 
       const response = await guardedFetch(signal, true, purpose)(input, init);
       if (!response.ok) {
         await response.body?.cancel();
-        throw new ApiError(response.status, `Agent returned ${response.status} ${response.statusText || "Unknown"}`);
+        throw new ApiError(response.status, agentHttpError(response.status));
       }
       return Response.json(await boundedJson(response), { status: response.status });
     }) satisfies typeof fetch,

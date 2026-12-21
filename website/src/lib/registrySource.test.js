@@ -115,3 +115,16 @@ test('a configured key the API rejects fails the build instead of falling back',
     assert.deepEqual(api.requests, ['/admin/snapshot']);
   }
 });
+
+test('the D1 snapshot supplies every page and never falls back to API requests', async () => {
+  const api = fakeApi({});
+  const data = { total: 2, agents: AGENTS, uptime: { a1: UPTIME_A1 }, stats: STATS, categories: CATEGORIES };
+  const { pages, stats } = await renderEverything(createRegistrySource(api.fetchJson, { readSnapshot: async () => data }));
+  assert.deepEqual(pages[0], { uptime: UPTIME_A1, categories: CATEGORIES });
+  assert.deepEqual(stats, STATS);
+  for (const invalid of [null, { ...data, total: 3 }]) {
+    const source = createRegistrySource(api.fetchJson, { readSnapshot: async () => invalid });
+    await assert.rejects(source.loadRegistry(), /snapshot/);
+  }
+  assert.deepEqual(api.requests, []);
+});

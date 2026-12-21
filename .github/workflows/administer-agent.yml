@@ -39,18 +39,16 @@ concurrency:
 
 env:
   API_BASE_URL: https://a2aregistry.org/api
-  GKE_CLUSTER: clusterkit
-  GKE_REGION: us-central1
+  OPERATOR_BASE: https://admin.a2aregistry.org/ops/api
 
 jobs:
   administer:
     name: Administer agent
     # Moderation runs only when the repository owner dispatches it.
-    if: github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+    if: github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      id-token: write
     environment:
       name: production
       url: https://a2aregistry.org
@@ -60,16 +58,6 @@ jobs:
       WELL_KNOWN_URI: ${{ inputs.well_known_uri }}
       REVIEWED_SHA256: ${{ inputs.card_sha256 }}
     steps:
-      - uses: google-github-actions/auth@v3
-        with:
-          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
-          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
-
-      - uses: google-github-actions/get-gke-credentials@v3
-        with:
-          cluster_name: ${{ env.GKE_CLUSTER }}
-          location: ${{ env.GKE_REGION }}
-
       - name: Validate inputs
         shell: bash
         run: |
@@ -96,60 +84,52 @@ jobs:
             exit 1
           fi
 
-      - name: Load admin credential
-        shell: bash
-        run: |
-          set -euo pipefail
-          admin_api_key="$(kubectl get secret a2aregistry-secrets \
-            --namespace a2aregistry \
-            --output jsonpath='{.data.ADMIN_API_KEY}' | base64 --decode)"
-          if [[ -z "$admin_api_key" ]]; then
-            echo "ADMIN_API_KEY is missing from the production secret" >&2
-            exit 1
-          fi
-          echo "::add-mask::$admin_api_key"
-          echo "ADMIN_API_KEY=$admin_api_key" >> "$GITHUB_ENV"
-
       - name: Apply operation
+        env:
+          ACCESS_ID: ${{ secrets.REGISTRY_OPERATOR_CLIENT_ID }}
+          ACCESS_SECRET: ${{ secrets.REGISTRY_OPERATOR_CLIENT_SECRET }}
         shell: bash
         run: |
           set -euo pipefail
-
+          : "${ACCESS_ID:?Missing operator ID}" "${ACCESS_SECRET:?Missing operator secret}"
+          access=(--header "CF-Access-Client-Id: $ACCESS_ID"
+                  --header "CF-Access-Client-Secret: $ACCESS_SECRET"
+                  --header "X-Registry-Action: moderate")
           if [[ "$OPERATOR_ACTION" == "refresh-card" ]]; then
             request_body="$(jq --null-input --arg uri "$WELL_KNOWN_URI" '{wellKnownURI: $uri}')"
-            http_status="$(curl --silent --show-error --retry 2 \
+            http_status="$(curl --silent --show-error \
               --request PUT \
               --header "Content-Type: application/json" \
-              --header "X-Admin-Key: $ADMIN_API_KEY" \
+              "${access[@]}" \
               --data "$request_body" \
               --output "$RUNNER_TEMP/operator-response.json" \
               --write-out '%{http_code}' \
-              "$API_BASE_URL/agents/$AGENT_ID")"
+              "$OPERATOR_BASE/agents/$AGENT_ID")"
           elif [[ "$OPERATOR_ACTION" == "restore" ]]; then
             # Un-hide only if the card is reachable now; a card that changed while
             # hidden is re-reviewed first and may come back held.
             http_status="$(curl --silent --show-error \
               --request POST \
-              --header "X-Admin-Key: $ADMIN_API_KEY" \
+              "${access[@]}" \
               --output "$RUNNER_TEMP/operator-response.json" \
               --write-out '%{http_code}' \
-              "$API_BASE_URL/admin/agents/$AGENT_ID/restore")"
+              "$OPERATOR_BASE/admin/agents/$AGENT_ID/restore")"
           elif [[ "$OPERATOR_ACTION" == "retire" ]]; then
             # Soft delete (hidden), e.g. a listing whose card URL is permanently dead.
             http_status="$(curl --silent --show-error \
               --request DELETE \
-              --header "X-Admin-Key: $ADMIN_API_KEY" \
+              "${access[@]}" \
               --output "$RUNNER_TEMP/operator-response.json" \
               --write-out '%{http_code}' \
-              "$API_BASE_URL/agents/$AGENT_ID")"
+              "$OPERATOR_BASE/agents/$AGENT_ID")"
           elif [[ "$OPERATOR_ACTION" == "inspect" ]]; then
             # Status and fingerprint only. Nothing about why an agent was
             # flagged is fetched or printed: these logs are public.
             http_status="$(curl --silent --show-error --retry 2 \
-              --header "X-Admin-Key: $ADMIN_API_KEY" \
+              "${access[@]}" \
               --output "$RUNNER_TEMP/operator-response.json" \
               --write-out '%{http_code}' \
-              "$API_BASE_URL/admin/agents/$AGENT_ID/review")"
+              "$OPERATOR_BASE/admin/agents/$AGENT_ID/review")"
           elif [[ "$OPERATOR_ACTION" == "approve" || "$OPERATOR_ACTION" == "reject" ]]; then
             # Approval is about specific content, so it binds to the fingerprint
             # the owner inspected and the API refuses it if the card changed.
@@ -159,8 +139,8 @@ jobs:
               card_sha256="$REVIEWED_SHA256"
             else
               card_sha256="$(curl --fail --silent --show-error --retry 2 \
-                --header "X-Admin-Key: $ADMIN_API_KEY" \
-                "$API_BASE_URL/admin/agents/$AGENT_ID/review" | jq --raw-output '.card_sha256 // empty')"
+                "${access[@]}" \
+                "$OPERATOR_BASE/admin/agents/$AGENT_ID/review" | jq --raw-output '.card_sha256 // empty')"
               if [[ -z "$card_sha256" ]]; then
                 echo "Agent has no scored fingerprint to decide on" >&2
                 exit 1
@@ -171,23 +151,23 @@ jobs:
             http_status="$(curl --silent --show-error \
               --request POST \
               --header "Content-Type: application/json" \
-              --header "X-Admin-Key: $ADMIN_API_KEY" \
+              "${access[@]}" \
               --data "$request_body" \
               --output "$RUNNER_TEMP/operator-response.json" \
               --write-out '%{http_code}' \
-              "$API_BASE_URL/admin/agents/$AGENT_ID/review")"
+              "$OPERATOR_BASE/admin/agents/$AGENT_ID/review")"
           else
-            http_status="$(curl --silent --show-error --retry 2 \
+            http_status="$(curl --silent --show-error \
               --request PATCH \
               --header "Content-Type: application/json" \
-              --header "X-Admin-Key: $ADMIN_API_KEY" \
+              "${access[@]}" \
               --data '{"notes": null}' \
               --output "$RUNNER_TEMP/operator-response.json" \
               --write-out '%{http_code}' \
-              "$API_BASE_URL/agents/$AGENT_ID/notes")"
+              "$OPERATOR_BASE/agents/$AGENT_ID/notes")"
           fi
 
-          jq . "$RUNNER_TEMP/operator-response.json"
+          jq '{id, status, review_status, card_sha256, review_revision}' "$RUNNER_TEMP/operator-response.json"
           if [[ ! "$http_status" =~ ^2[0-9][0-9]$ ]]; then
             echo "Registry API returned HTTP $http_status" >&2
             exit 1
@@ -201,14 +181,15 @@ jobs:
           public_status="$(curl --silent --output "$RUNNER_TEMP/public.json" --write-out '%{http_code}' \
             --retry 2 "$API_BASE_URL/agents/$AGENT_ID")"
           echo "Public record: HTTP $public_status"
-          operator_status="$(jq --raw-output '.status // empty' "$RUNNER_TEMP/operator-response.json")"
-          case "$OPERATOR_ACTION" in
-            reject|retire) expected_status=404 ;;
-            restore) if [[ "$(jq --raw-output '.public' "$RUNNER_TEMP/operator-response.json")" == "true" ]]; then expected_status=200; else expected_status=404; fi ;;
-            approve) expected_status=200 ;;
-            # A held agent stays out of public reads; anything else must be readable.
-            *) if [[ "$operator_status" == "under_review" ]]; then expected_status=404; else expected_status=200; fi ;;
-          esac
+          expected_status=404
+          if [[ "$OPERATOR_ACTION" != "retire" ]]; then
+            public="$(jq -r '.public' "$RUNNER_TEMP/operator-response.json")"
+            case "$public" in
+              true) expected_status=200 ;;
+              false) expected_status=404 ;;
+              *) echo "Missing operator visibility confirmation" >&2; exit 1 ;;
+            esac
+          fi
           if [[ "$public_status" != "$expected_status" ]]; then
             echo "Expected public HTTP $expected_status, got $public_status" >&2
             exit 1

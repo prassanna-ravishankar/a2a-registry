@@ -5,7 +5,7 @@ export default defineConfig({
   plugins: [
     cloudflareTest({
       wrangler: { configPath: "./wrangler.jsonc" },
-      miniflare: { bindings: { TEST_MIGRATIONS: await readD1Migrations("./migrations") } },
+      miniflare: { d1Databases: ["TRIAGE"], bindings: { TRIAGE_MIGRATIONS: await readD1Migrations("./admin-migrations"), TEST_MIGRATIONS: await readD1Migrations("./migrations") } },
     }),
   ],
 });

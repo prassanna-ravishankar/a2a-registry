@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { adminKey } from './adminKey.js';
 import { createPacedFetch } from './pacedFetch.js';
 import { createRegistrySource } from './registrySource.js';
@@ -24,4 +25,9 @@ async function fetchJson(path, { allowMissing = false, headers } = {}) {
   return await response.json();
 }
 
-export const { loadRegistry, loadRegistryStats, loadCategories, loadAgentUptime } = createRegistrySource(fetchJson, { adminKey: adminKey() });
+const file = process.env.REGISTRY_SNAPSHOT_FILE;
+const options = file
+  ? { readSnapshot: async () => JSON.parse(await readFile(file, 'utf8')) }
+  : { adminKey: adminKey() };
+
+export const { loadRegistry, loadRegistryStats, loadCategories, loadAgentUptime } = createRegistrySource(fetchJson, options);

@@ -1,6 +1,7 @@
-import categoryDefinitions from "./contracts/categories.json";
+import { STATUS_CODES } from "node:http";
+import categoryDefinitions from "./contracts/categories.json" with { type: "json" };
 
-export const visible = "(hidden = 0 AND (review_status IS NULL OR review_status NOT IN ('pending', 'unscored', 'rejected')))";
+export const visible = "(hidden = 0 AND (review_status IS NULL OR review_status IN ('flagged', 'approved')))";
 const day = 86_400_000;
 export const timestamp = (ms = Date.now()) => new Date(ms).toISOString().replace(/Z$/, "000Z");
 export const timeAgo = (days: number) => timestamp(Date.now() - days * day);
@@ -77,6 +78,35 @@ const apiTime = (value: string | null | undefined) => value?.replace(/\.000000Z$
 const pyRound = (value: number) => value % 2 === .5 ? Math.floor(value) : Math.round(value);
 const httpUrl = (value: string | null) => value && /^https?:\/\/[^/?#]+$/i.test(value) ? value + "/" : value;
 
+export function agentHttpError(status: number) {
+  return `Agent returned ${status} ${STATUS_CODES[status] ?? "Unknown"}`;
+}
+
+// Older checks may contain upstream response text, URLs or exception details.
+// Only publish diagnostics whose entire content is controlled by the registry.
+const publicDiagnostics = new Set([
+  "Agent request timed out", "Agent unreachable", "Agent returned an unexpected error",
+  "Health check timed out", "Agent card request failed", "Agent card endpoint did not return a JSON object",
+  "Invalid agent URL", "Agent endpoint is not publicly reachable", "Agent redirect did not include a location",
+  "Agent redirected the message request", "Too many redirects", "Agent returned an empty response",
+  "Agent response exceeds the size limit", "Agent card must be a JSON object",
+  "Agent endpoint does not use HTTPS. The registry only sends messages to agents over HTTPS.",
+]);
+
+function publicDiagnostic(message: string | null) {
+  if (!message || publicDiagnostics.has(message) || /^Timeout after \d{1,9}ms$/.test(message)) return message;
+  const status = /^Agent returned ([1-5]\d\d)\b/.exec(message);
+  if (status) return agentHttpError(Number(status[1]));
+  const prefix = "Could not load agent card: ";
+  if (message.startsWith(prefix)) {
+    const reason = message.slice(prefix.length);
+    if (publicDiagnostics.has(reason) || /^(no data|HTTP [1-5]\d\d)$/.test(reason)) return message;
+    return "Agent card request failed";
+  }
+  if (message.startsWith("Agent card endpoint returned ")) return "Agent card endpoint did not return a JSON object";
+  return "Agent request failed";
+}
+
 export function publicAgent(row: AgentRow) {
   const uptime = row.uptime_percentage ?? null;
   const errors: string[] | null = row.conformance_errors ? JSON.parse(row.conformance_errors) : null;
@@ -86,7 +116,7 @@ export function publicAgent(row: AgentRow) {
   const worker = JSON.parse(row.worker_successes ?? "[]") as number[];
   if (worker.length && !worker.some(Boolean)) status_notes.push("Consistently unreachable during health checks");
   const chat = (JSON.parse(row.chat_errors ?? "[]") as (string | null)[]).find(Boolean);
-  if (chat) status_notes.push(`Returning errors when contacted by users (${chat})`);
+  if (chat) status_notes.push(`Returning errors when contacted by users (${publicDiagnostic(chat)})`);
   if (row.conformance === 0)
     status_notes.push(...(errors?.length ? errors.slice(0, 3).map(error => `A2A conformance: ${error}`) : ["Non-conformant with A2A spec"]));
   if (row.flag_count >= 3) status_notes.push(`Flagged by ${row.flag_count} users`);
@@ -118,12 +148,16 @@ export function publicAgent(row: AgentRow) {
   };
 }
 
-const last24 = "strftime('%Y-%m-%dT%H:%M:%f000Z','now','-24 hours')";
+export const last24 = "strftime('%Y-%m-%dT%H:%M:%f000Z','now','-24 hours')";
 const currentChecks = `agent_id = a.id AND checked_at > ${last24}`;
 const latest = `(SELECT success FROM health_checks WHERE ${currentChecks} ORDER BY checked_at DESC, id DESC LIMIT 1)`;
+// Filter successes inside avg so SQLite uses the per-agent time index instead
+// of scanning all recent successful checks for each listing.
 const healthColumns = `
-  (SELECT coalesce(avg(success) * 100, 0) FROM health_checks WHERE ${currentChecks}) AS uptime_percentage,
-  (SELECT coalesce(round(avg(response_time_ms)), 0) FROM health_checks WHERE ${currentChecks} AND success = 1) AS avg_response_time_ms,
+  coalesce((SELECT uptime FROM agent_health_24h WHERE agent_id = a.id AND oldest > ${last24}),
+    (SELECT avg(success) * 100 FROM health_checks WHERE ${currentChecks}), 0) AS uptime_percentage,
+  coalesce((SELECT latency FROM agent_health_24h WHERE agent_id = a.id AND oldest > ${last24}),
+    (SELECT round(avg(CASE WHEN success = 1 THEN response_time_ms END)) FROM health_checks WHERE ${currentChecks}), 0) AS avg_response_time_ms,
   (SELECT max(checked_at) FROM health_checks WHERE ${currentChecks}) AS last_health_check,
   ${latest} AS is_healthy`;
 const ranked = `CASE WHEN substr(a.maintainer_notes, 1, 16) = 'Verified working' THEN 0 ELSE 1 END,
@@ -142,6 +176,23 @@ export interface Filters {
   healthy?: boolean;
   task_verified?: boolean;
   category?: string;
+}
+
+// Large pages can briefly saturate D1's response budget. Retry the
+// read-only count and page together. Never replay a mutation or a request.
+async function readListing(db: D1Database, count: D1PreparedStatement, page: D1PreparedStatement) {
+  const delays = [400, 1400, 3000];
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await db.batch<AgentRow & { n: number }>([count, page]);
+    } catch (error) {
+      if (!(error instanceof Error) || attempt >= delays.length) throw error;
+      const message = error.message + " " + String(error.cause);
+      if (!/D1_ERROR/i.test(message) || !/overloaded/i.test(message)) throw error;
+      const delay = delays[attempt] * (1 + Math.random() * 0.2);
+      await new Promise(resolve => setTimeout(resolve, delay));
+    }
+  }
 }
 
 export async function listAgents(db: D1Database, filters: Filters) {
@@ -177,7 +228,7 @@ export async function listAgents(db: D1Database, filters: Filters) {
   const order = sort === "created" ? "a.created_at, a.id" : ranked;
   const page = db.prepare(`SELECT a.*, ${healthColumns} FROM agents a WHERE ${where}
     ORDER BY ${order} LIMIT ${limitParam} OFFSET ${offsetParam}`).bind(...params);
-  const [counts, rows] = await db.batch<AgentRow & { n: number }>([count, page]);
+  const [counts, rows] = await readListing(db, count, page);
   return { agents: rows.results.map(publicAgent), total: counts.results[0].n, limit, offset, sort };
 }
 
@@ -234,18 +285,37 @@ interface HealthPoint {
   response_time_ms: number | null; success: number; error_message: string | null;
 }
 
+// Keep the cutoff strictly exclusive, including microseconds. Only its
+// partial UTC day needs raw samples. Later days include checks through now.
+function uptimeCounts(filter: string, cutoff: string) {
+  return `SELECT agent_id, sum(checks) AS total_checks, sum(successes) AS successful_checks,
+      1.0 * sum(successes) / sum(checks) * 100 AS uptime_percentage,
+      coalesce(round(1.0 * sum(elapsed) / sum(timed)), 0) AS avg_response_time_ms,
+      (SELECT max(checked_at) FROM health_checks WHERE agent_id = parts.agent_id) AS last_check
+    FROM (
+      SELECT agent_id, checks, successes, timed, elapsed FROM uptime_daily
+      WHERE ${filter} AND day > substr(${cutoff}, 1, 10)
+      UNION ALL
+      SELECT agent_id, count(*), sum(success), count(latency), coalesce(sum(latency), 0)
+      FROM uptime_samples
+      WHERE ${filter} AND checked_at > ${cutoff}
+        AND checked_at < date(substr(${cutoff}, 1, 10), '+1 day')
+      GROUP BY agent_id
+    ) AS parts GROUP BY agent_id`;
+}
+
 export async function uptime(db: D1Database, id: string, period_days: number) {
   const cutoff = timeAgo(period_days);
-  const where = `WHERE agent_id = ?1 AND checked_at > ?2
-    AND EXISTS (SELECT 1 FROM agents WHERE id = ?1 AND ${visible})`;
-  const aggregate = db.prepare(`SELECT ${healthAggregate} FROM health_checks ${where}`).bind(id, cutoff);
+  const filter = `agent_id = ?1 AND EXISTS (SELECT 1 FROM agents WHERE id = ?1 AND ${visible})`;
+  const aggregate = db.prepare(uptimeCounts(filter, "?2")).bind(id, cutoff);
   const recent = db.prepare(`SELECT id, agent_id, checked_at, status_code, response_time_ms, success, error_message
-    FROM health_checks ${where} ORDER BY checked_at DESC, id DESC LIMIT 100`).bind(id, cutoff);
+    FROM health_checks WHERE ${filter} AND checked_at > ?2 ORDER BY checked_at DESC, id DESC LIMIT 100`).bind(id, cutoff);
   const result = await db.batch([aggregate, recent]);
   const row = result[0].results[0] as unknown as HealthAggregate;
-  if (!row.total_checks) return null;
+  if (!row?.total_checks) return null;
   const history = (result[1].results as unknown as HealthPoint[])
-    .map(point => ({ ...point, checked_at: apiTime(point.checked_at), success: Boolean(point.success) }));
+    .map(point => ({ ...point, checked_at: apiTime(point.checked_at), success: Boolean(point.success),
+      error_message: publicDiagnostic(point.error_message) }));
   return { agent_id: id, period_days, ...row, last_check: apiTime(row.last_check),
     failed_checks: row.total_checks - row.successful_checks, history };
 }
@@ -258,12 +328,9 @@ export async function uptimeSummaries(db: D1Database, ids: string[], period_days
   const statements = [];
   for (let offset = 0; offset < ids.length; offset += 50) {
     const batch = ids.slice(offset, offset + 50);
+    const idsFilter = `agent_id IN (${batch.map((_, index) => "?" + (index + 2)).join(",")})`;
     statements.push(db.prepare(`
-      WITH counts AS (
-        SELECT agent_id, ${healthAggregate} FROM health_checks
-        WHERE checked_at > ?1 AND agent_id IN (${batch.map((_, index) => "?" + (index + 2)).join(",")})
-        GROUP BY agent_id
-      )
+      WITH counts AS (${uptimeCounts(idsFilter, "?1")})
       SELECT counts.*, (SELECT json_group_array(json_object('checked_at', checked_at, 'success', success))
         FROM (SELECT checked_at, success FROM health_checks
           WHERE agent_id = counts.agent_id AND checked_at > ?1 ORDER BY checked_at DESC, id DESC LIMIT 100)
@@ -286,17 +353,30 @@ export async function skillCounts(db: D1Database, limit: number) {
   return rows.results;
 }
 
-export async function stats(db: D1Database) {
+export async function stats(db: D1Database, visibleOnly = false) {
   const overview = await db.prepare(`SELECT count(*) total_agents,
     count(*) FILTER (WHERE id IN (SELECT agent_id FROM health_checks WHERE checked_at > ?1 AND success = 1)) healthy_agents,
     count(*) FILTER (WHERE created_at > ?2) new_agents_this_week,
     count(*) FILTER (WHERE created_at > ?3) new_agents_this_month,
     (SELECT count(DISTINCT json_extract(s.value, '$.id')) FROM agents, json_each(skills) s WHERE ${visible}) total_skills,
-    (SELECT coalesce(round(avg(response_time_ms)), 0) FROM health_checks WHERE checked_at > ${last24} AND success = 1) avg_response_time_ms
+    (SELECT coalesce(round(avg(response_time_ms)), 0) FROM health_checks WHERE checked_at > ${last24} AND success = 1
+      ${visibleOnly ? `AND agent_id IN (SELECT id FROM agents WHERE ${visible})` : ""}) avg_response_time_ms
     FROM agents WHERE ${visible}`).bind(timeAgo(1 / 24), timeAgo(7), timeAgo(30)).first<{
       total_agents: number; healthy_agents: number; new_agents_this_week: number;
       new_agents_this_month: number; total_skills: number; avg_response_time_ms: number;
     }>();
   return { ...overview!, health_percentage: overview!.total_agents ? overview!.healthy_agents / overview!.total_agents * 100 : 0,
     trending_skills: await skillCounts(db, 10), generated_at: naiveTime() };
+}
+
+export async function registrySnapshot(db: D1Database, listing?: Awaited<ReturnType<typeof snapshotAgents>>) {
+  const agents = listing ?? await snapshotAgents(db);
+  return {
+    generated_at: timestamp(),
+    total: agents.length,
+    agents,
+    uptime: await uptimeSummaries(db, agents.map(agent => agent.id), 30),
+    stats: await stats(db, listing !== undefined),
+    categories: await categories(db),
+  };
 }

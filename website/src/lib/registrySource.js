@@ -10,12 +10,12 @@
 
 import { rankAgents } from './registryView.js';
 
-export function createRegistrySource(fetchJson, { adminKey, warn = console.warn } = {}) {
+export function createRegistrySource(fetchJson, { adminKey, readSnapshot, warn = console.warn } = {}) {
   let snapshotPromise;
   let registryPromise;
   let categoriesPromise;
 
-  async function fetchSnapshot() {
+  async function apiSnapshot() {
     if (!adminKey) {
       warn('[registry] no admin key; using the per-agent endpoints');
       return null;
@@ -24,6 +24,15 @@ export function createRegistrySource(fetchJson, { adminKey, warn = console.warn 
     if (!data) {
       warn('[registry] GET /admin/snapshot is not deployed; using the per-agent endpoints');
       return null;
+    }
+    return data;
+  }
+
+  async function fetchSnapshot() {
+    const data = readSnapshot ? await readSnapshot() : await apiSnapshot();
+    if (!data && !readSnapshot) return null;
+    if (!Array.isArray(data?.agents) || !Array.isArray(data.categories) || !data.uptime || !data.stats) {
+      throw new Error('Invalid registry snapshot');
     }
     if (data.agents.length !== data.total) {
       throw new Error(`/admin/snapshot holds ${data.agents.length} of ${data.total} agents`);
