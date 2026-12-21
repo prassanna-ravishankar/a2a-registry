@@ -85,11 +85,13 @@ export function cardRecord(card: Card, uri: string, fallback: string) {
       outputModes: item.outputModes === null ? null : strings(item.outputModes, "output modes", 50),
     });
   });
+  // D1 TEXT has no width limit. Keep the four bounded columns restorable
+  // into PostgreSQL (001_initial_schema.sql), including scheduled refreshes.
   return {
-    protocolVersion: cardString(card.protocolVersion ?? first.protocolVersion, "protocolVersion", 100, "unknown"),
-    name: cardString(card.name, "name", 300), description: cardString(card.description, "description", 32768, ""),
-    author: cardString(provider?.organization?.trim() || fallback, "author", 300),
-    wellKnownURI: uri, url: optionalUrl(endpoint(card))!, version: cardString(card.version, "version", 100, "1.0.0"),
+    protocolVersion: cardString(card.protocolVersion ?? first.protocolVersion, "protocolVersion", 20, "unknown"),
+    name: cardString(card.name, "name", 255), description: cardString(card.description, "description", 32768, ""),
+    author: cardString(provider?.organization?.trim() || fallback, "author", 255),
+    wellKnownURI: uri, url: optionalUrl(endpoint(card))!, version: cardString(card.version, "version", 50, "1.0.0"),
     provider, documentationUrl: optionalUrl(card.documentationUrl), iconUrl: optionalUrl(card.iconUrl),
     supportsAuthenticatedExtendedCard: (card.supportsAuthenticatedExtendedCard ?? flags.extendedAgentCard ?? null) as boolean | null,
     security: card.security ?? card.securityRequirements ?? null, securitySchemes: card.securitySchemes ?? null,

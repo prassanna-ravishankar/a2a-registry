@@ -145,6 +145,8 @@ The projection contains public listing fields listed in `COLUMNS` and 90 days of
 
 ### Rollback rehearsal
 
+The Worker validates fetched listing fields against PostgreSQL character limits before persistence. Names and authors allow 255 characters each, protocol versions 20 and agent versions 50. An oversized field fails preview and registration with HTTP 400. A scheduled refresh retains the previous listing metadata and still records the health sample.
+
 Use two complete local SQLite copies of the D1 schema, one at the cutover freeze and one at the rollback freeze. The partial public shadow omits operational records and cannot be used here. With `TEST_DATABASE_URL` pointing to disposable PostgreSQL 16, run from the repository root:
 
 ```sh

@@ -5,6 +5,7 @@ import { env } from "cloudflare:workers";
 import { applyD1Migrations, createExecutionContext, createMessageBatch, createScheduledController } from "cloudflare:test";
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import worker from "../src";
+import { cardRecord } from "../src/writes";
 import type { HealthJob } from "../src/health-worker";
 import { uptime, uptimeSummaries } from "../src/registry";
 import { agentUrl, guardedFetch } from "../src/outbound";
@@ -125,6 +126,33 @@ test("updates the D1 timestamp, keeps notes protected, and records approval atom
     action: "approve", previous_status: "pending", card_sha256: "fingerprint",
   });
   expect((await request(`/api/agents/${agentId}/notes`, "PATCH", { notes: "new" })).status).toBe(403);
+});
+
+test("card metadata fits PostgreSQL rollback columns by Unicode character count", () => {
+  const name = "🌐".repeat(255), author = "🌱".repeat(255);
+  const protocolVersion = "1".repeat(20), version = "2".repeat(50);
+  const boundary = { ...card, name, provider: { organization: author }, protocolVersion, version };
+  expect(cardRecord(boundary, uri, "")).toMatchObject({ name, author, protocolVersion, version });
+  for (const [field, value] of Object.entries({ name, protocolVersion, version })) {
+    expect(() => cardRecord({ ...boundary, [field]: value + "x" }, uri, "")).toThrow(field);
+  }
+  expect(() => cardRecord({ ...card, provider: { organization: author + "x" } }, uri, "")).toThrow("author");
+  expect(() => cardRecord({ ...card, provider: null }, uri, author + "x")).toThrow("author");
+});
+
+test("oversized fetched metadata cannot enter the registry through registration or scheduled refresh", async () => {
+  const outbound = vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+    Response.json({ ...card, name: "x".repeat(256) }));
+  const response = await request("/api/agents/register", "POST", { wellKnownURI: uri });
+  expect(response.status).toBe(400);
+  expect(await response.json()).toMatchObject({ detail: expect.stringContaining("255") });
+  expect(await env.DB.prepare("SELECT count(*) n FROM agents").first()).toEqual({ n: 0 });
+  await seed();
+  await deliver({ kind: "cards", ids: [agentId], scheduledTime: Date.now() - 1000 }, binding);
+  expect(await env.DB.prepare("SELECT name,review_revision FROM agents").first())
+    .toEqual({ name: card.name, review_revision: 0 });
+  expect(await env.DB.prepare("SELECT count(*) n FROM health_checks").first()).toEqual({ n: 1 });
+  expect(outbound).toHaveBeenCalledTimes(2);
 });
 
 test("registers the fetched record, then refreshes an unchanged listing without charging for Jev again", async () => {
