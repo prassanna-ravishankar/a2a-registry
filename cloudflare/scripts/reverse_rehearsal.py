@@ -153,6 +153,14 @@ async def _apply(pg, before, after, frozen_sequences, schema):
                     UPDATE expected_agents SET updated_at=transaction_timestamp()
                     WHERE id::text=ANY($1::text[])
                 """, changed)
+                # PostgreSQL checks this UNIQUE constraint row by row. Free
+                # moved URIs inside the transaction before assigning the final
+                # ones, so swaps and cycles are independent of update order.
+                await pg.execute("""
+                    UPDATE agents a SET well_known_uri=$1::text || a.id::text
+                    FROM expected_agents e
+                    WHERE a.id=e.id AND a.well_known_uri IS DISTINCT FROM e.well_known_uri
+                """, f"urn:registry-recovery:{uuid4().hex}:")
                 assignments = ",".join(f"{key}=e.{key}" for key in fields if key != "id")
                 await pg.execute(f"""
                     UPDATE agents a SET {assignments} FROM expected_agents e

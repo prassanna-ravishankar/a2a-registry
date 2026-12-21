@@ -152,6 +152,24 @@ class ReverseTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["admin_actions"], {"inserted": 1, "min_next_id": 2})
         self.assertFalse(self.pg.is_in_transaction())
 
+    async def test_replays_swapped_uris_with_immediate_unique_constraint(self):
+        self.before.executescript("""
+            INSERT INTO agents(id,protocol_version,name,description,author,well_known_uri,url,version,
+                capabilities,default_input_modes,default_output_modes,skills)
+            SELECT '34ea54a1-efab-4c54-aa64-6652995ca72e',protocol_version,'Other',description,author,
+                'https://other.example/card',url,version,capabilities,default_input_modes,default_output_modes,skills
+            FROM agents;
+        """)
+        self.before.backup(self.after)
+        self.after.executescript("""
+            UPDATE agents SET well_known_uri='https://temporary.example/card' WHERE name='Other';
+            UPDATE agents SET well_known_uri='https://other.example/card' WHERE name='Example agent';
+            UPDATE agents SET well_known_uri='https://fixture.example/.well-known/agent-card.json' WHERE name='Other';
+        """)
+        result = await rehearse(self.pg, self.before, self.after)
+        self.assertEqual(result["agents"], {"inserted": 0, "updated": 2})
+        self.assertFalse(self.pg.is_in_transaction())
+
     async def test_refuses_hard_deletes(self):
         self.after.execute("DELETE FROM agents")
         with self.assertRaisesRegex(ValueError, "hard deletion"):
