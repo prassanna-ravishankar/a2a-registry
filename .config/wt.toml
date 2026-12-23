@@ -1,7 +1,7 @@
 [post-create]
-backend = "cd backend && uv sync --extra dev"
-frontend = "cd website && npm install"
-
+tools = "uv sync --locked --extra dev"
+worker = "cd cloudflare && npm ci"
+frontend = "cd website && npm ci"
 
 [pre-merge]
-test = "cd backend && uv run --extra dev pytest tests/ -v"
+test = "uv run --locked --extra dev pytest && (cd cloudflare && npm run typecheck && npm test) && (cd website && npm test)"
