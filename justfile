@@ -44,9 +44,9 @@ test-tools:
 test-recovery:
     cd cloudflare/scripts && uv run --locked --project ../.. python -B -m unittest test_full_transfer test_final_delta test_reverse test_reverse_recovery test_shadow test_public_parity test_site_parity
 
-# Run Python SDK tests
+# Read the live registry with the Python SDK
 test-sdk:
-    cd client-python && uv run pytest tests/
+    cd client-python && uv run --locked --extra dev pytest tests/
 
 # Lint the operator scripts
 lint-tools:
