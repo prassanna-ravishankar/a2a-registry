@@ -9,12 +9,12 @@ From `cloudflare/scripts`, set PRIVATE to an existing protected local directory 
 ```bash
 set -euo pipefail
 umask 077
-PY="uv run --locked --project ../.. python"
+registry_python() { uv run --locked --project ../.. python "$@"; }
 run=$(mktemp -d "${PRIVATE:?}/freeze.XXXXXXXX")
-$PY freeze_export.py program --database "$SOURCE_DB" --schema public --writers-fenced |
-  $PY -B - > "$run/source.gz"
-$PY freeze_export.py unpack "$run/source.gz" "$run/frozen"
-$PY final_delta.py "$WARM" "$run/frozen" "$run/delta"
+registry_python freeze_export.py program --database "$SOURCE_DB" --schema public --writers-fenced |
+  registry_python -B - > "$run/source.gz"
+registry_python freeze_export.py unpack "$run/source.gz" "$run/frozen"
+registry_python final_delta.py "$WARM" "$run/frozen" "$run/delta"
 ```
 
 A failed pipeline invalidates the run. Start over with a fresh directory. Unpack checks gzip integrity, ordered row counts, source hashes and SQLite readback. The printed freeze hash identifies the private evidence. Keep the four compressed table files, manifest, SQLite baseline and evidence together. For a subsequent `reverse_recovery.py check`, use `"$run/frozen"` as the baseline and `--evidence "$run/frozen/evidence.json"`. The delta directory contains SQL for separate review and import. These commands do not modify either service.

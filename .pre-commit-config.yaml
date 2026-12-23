@@ -1,5 +1,5 @@
 # Pre-commit hooks for A2A Registry
-# For developers: Install with `uv run pre-commit install`
+# For developers: Install with `uvx pre-commit install`
 
 repos:
   # Python code formatting
