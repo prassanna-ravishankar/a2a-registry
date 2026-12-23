@@ -21,7 +21,7 @@ class ShadowTest(unittest.IsolatedAsyncioTestCase):
         await self.pg.execute(f"CREATE SCHEMA {schema}")
         self.addAsyncCleanup(self.pg.execute, f"DROP SCHEMA {schema} CASCADE")
         await self.pg.execute(f"SET search_path = {schema}, public")
-        for path in sorted((ROOT.parent / "backend/migrations/versions").glob("*.sql")):
+        for path in sorted((ROOT.parent / "cloudflare/postgres-migrations").glob("*.sql")):
             await self.pg.execute(path.read_text())
         await self.pg.execute("""
             INSERT INTO agents (protocol_version, name, description, author, well_known_uri, url, version,

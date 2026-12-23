@@ -10,7 +10,7 @@ The checked-in `wrangler.health.jsonc` is the off configuration. It has no datab
 
 ## Enable after cutover approval
 
-1. Confirm the full private D1 watermark, migrations 0001–0004, final readback, rollback evidence and successful public write smoke checks. Verify the Google health worker and all other schedulers have stopped and drained. Check source queue age, backlog and dead letters. Investigate prior work before connecting the consumer.
+1. Confirm the full private D1 watermark, migrations 0001–0004, final readback, rollback evidence and successful public write smoke checks. Verify all other schedulers have stopped and drained. Check source queue age, backlog and dead letters. Investigate prior work before connecting the consumer.
 2. Save only the clusterkit registry project's `terraform output -json wrangler` object to a private file. Confirm its private D1 ID matches the verified destination and its queue pair belongs to the intended account. From `cloudflare/`, render and inspect a fresh file.
 
 ```sh
@@ -24,4 +24,4 @@ node scripts/health-config.mjs --after-google-drain "$PRIVATE/wrangler.json" .wr
 
 ## Stop or roll back
 
-Pause health delivery and stop cron production before taking a rollback snapshot. Deploy the reviewed off configuration, verify both triggers and consumer are absent, and wait for in-flight work to finish. Explicitly detach any remaining consumer. Do not rely on a Worker version rollback alone to change trigger configuration. A delivery racing the fence requests a five-minute retry and can exhaust retries into the DLQ. Preserve and inspect backlog and dead letters. Verify zero new worker writes before restoring any Google scheduler.
+Pause health delivery and stop cron production before taking a rollback snapshot. Deploy the reviewed off configuration, verify both triggers and consumer are absent, and wait for in-flight work to finish. Explicitly detach any remaining consumer. Do not rely on a Worker version rollback alone to change trigger configuration. A delivery racing the fence requests a five-minute retry and can exhaust retries into the DLQ. Preserve and inspect backlog and dead letters. Verify zero new worker writes before starting any other scheduler.

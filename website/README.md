@@ -12,7 +12,7 @@ npm install
 npm run dev
 # Visit http://localhost:5173
 
-# Build for production (outputs to ../docs)
+# Build for production
 npm run build
 ```
 
@@ -22,9 +22,9 @@ The public register keeps its last available observations while refreshing. Each
 
 ## How It Works
 
-1. **Data Source**: Reads from `/registry.json` (generated from agent files)
-2. **Build Output**: Builds to `../docs` folder for GitHub Pages
-3. **CI/CD**: GitHub Actions automatically builds on push to main
+1. **Data Source**: Prerenders agent pages from a registry snapshot (local or private D1 via `cloudflare/scripts/build-website.mjs`, or the public API)
+2. **Build Output**: Static assets served by the Cloudflare site Worker
+3. **CI/CD**: `refresh-cloudflare-site.yml` rebuilds and releases the site hourly
 
 ## Tech Stack
 

@@ -78,9 +78,9 @@ export function createRegistrySource(fetchJson, { adminKey, readSnapshot, warn =
       return data ? data.stats : fetchJson('/stats');
     },
 
-    // Category slugs, labels and descriptions are defined once in the backend
-    // (app/categories.py). A backend without /categories must not fail the
-    // build; the page fills them in live.
+    // Category slugs, labels and descriptions are defined once in the registry
+    // Worker (cloudflare/src/contracts/categories.json). A backend without
+    // /categories must not fail the build; the page fills them in live.
     loadCategories() {
       categoriesPromise ??= snapshot().then(async (data) =>
         data ? data.categories : ((await fetchJson('/categories', { allowMissing: true })) ?? []),

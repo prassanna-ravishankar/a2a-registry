@@ -27,7 +27,7 @@ class ReverseTest(unittest.IsolatedAsyncioTestCase):
         await self.pg.execute(f"CREATE SCHEMA {schema}")
         self.addAsyncCleanup(self.pg.execute, f"DROP SCHEMA {schema} CASCADE")
         await self.pg.execute(f"SET search_path = {schema}, public")
-        for path in sorted((ROOT / "backend/migrations/versions").glob("*.sql")):
+        for path in sorted((ROOT / "cloudflare/postgres-migrations").glob("*.sql")):
             await self.pg.execute(path.read_text())
         self.before.executescript("""
             UPDATE agents SET provider='null', capabilities='{"ratio":1.123456789012345678901}',

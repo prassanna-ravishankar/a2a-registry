@@ -73,7 +73,7 @@ export const api = {
     return fetchAPI('/stats');
   },
 
-  // Categories are defined once in the backend (app/categories.py) and served here.
+  // Categories are defined once in the registry Worker (cloudflare/src/contracts/categories.json) and served here.
   async getCategories({ signal } = {}) {
     return fetchAPI('/categories', { signal });
   },

@@ -3,10 +3,11 @@ name: PR CI
 on:
   pull_request:
     paths:
-      - 'backend/**'
       - 'website/**'
-      - 'hello-world-agent/**'
       - 'cloudflare/**'
+      - 'scripts/**'
+      - 'pyproject.toml'
+      - 'uv.lock'
       - '.github/workflows/**'
 
 permissions:
@@ -20,13 +21,10 @@ jobs:
       - uses: actions/checkout@v6
       - uses: raven-actions/actionlint@v2
 
-  backend:
-    name: Backend tests and lint
+  tools:
+    name: Operator tools and PostgreSQL recovery
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: backend
-    # Disposable Postgres for the tests that need real SQL (tests/conftest.py `db`).
+    # Disposable PostgreSQL for the freeze, shadow and reverse-recovery tests.
     services:
       postgres:
         image: postgres:16-alpine
@@ -48,34 +46,22 @@ jobs:
       - uses: astral-sh/setup-uv@v7
         with:
           enable-cache: true
-          working-directory: backend
 
-      - name: Run tests
-        run: uv run --extra dev pytest
+      - name: Test card audit scripts
+        run: uv run --locked --extra dev pytest
 
-      - name: Run ruff
-        run: uv run --extra dev ruff check app tests
+      - name: Lint scripts
+        run: uv run --locked --extra dev ruff check scripts
 
-      - name: Check production image runtime without external services
-        run: |
-          docker build --tag a2a-registry-runtime:ci .
-          docker run --rm --network none --read-only --tmpfs /tmp \
-            --mount type=bind,source="$PWD/tests/check_image_runtime.py",target=/tmp/check_image_runtime.py,readonly \
-            --entrypoint python a2a-registry-runtime:ci \
-            -c 'exec(open("/tmp/check_image_runtime.py").read())'
+      - name: Test freeze, transfer and recovery against PostgreSQL
+        working-directory: cloudflare/scripts
+        run: >-
+          uv run --locked --project ../.. python -B -m unittest -v
+          test_full_transfer test_final_delta test_reverse test_reverse_recovery
+          test_shadow test_public_parity test_site_parity
 
-  hello-world:
-    name: Hello World agent
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    defaults:
-      run:
-        working-directory: hello-world-agent
-    steps:
-      - uses: actions/checkout@v6
-      - uses: astral-sh/setup-uv@v7
-      - name: Test the demo card against the A2A SDK client
-        run: uv run --extra dev pytest tests -v
+      - name: Check the pinned Jev SDK wire format
+        run: uv run --locked python cloudflare/spikes/jev_wire.py
 
   website:
     name: Website build
@@ -95,8 +81,6 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run build
-      - name: Check nginx routes
-        run: ./scripts/check-nginx.sh
 
   cloudflare:
     name: Cloudflare Worker
@@ -123,7 +107,9 @@ jobs:
         run: |
           npm ci --prefix ../website
           npm run build:website
-      - name: Compare local Worker with the GKE contract
+      - name: Test versioned site builds from a private transfer
+        run: python3 scripts/test_site_build.py
+      - name: Compare local Worker with the stable registry contract
         run: |
           worker_log=$(mktemp)
           npm exec -- wrangler dev --local --config wrangler.site.jsonc --ip 127.0.0.1 --port 8767 > "$worker_log" 2>&1 &

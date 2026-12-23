@@ -14,7 +14,7 @@ from pathlib import Path
 import full_transfer as full
 
 
-# These two functions are shipped to the pod with only the read-only helpers.
+# These two functions are shipped to the exporter with only the read-only helpers.
 async def export(pg, database, schema, stream):
     async with pg.transaction(isolation="repeatable_read", readonly=True):
         await pg.execute(f"SET LOCAL search_path = {schema}, pg_catalog, pg_temp")

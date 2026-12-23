@@ -6,47 +6,19 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 A2A Registry is a live, API-driven directory of AI agents implementing the A2A Protocol. Agents self-register via a REST API. A background worker health-checks and validates conformance every 30 minutes.
 
-**Stack**: FastAPI + PostgreSQL (Cloud SQL) + Astro 7 with React islands, deployed on GKE Autopilot via Helm.
+**Stack** — Cloudflare Workers, D1 and Queues with an Astro frontend and React islands.
 
-## Repository Structure
+## Repository structure
 
-```
-backend/          # FastAPI API + MCP server + background worker
-  app/            # Routes, models, repositories, validators, MCP
-  migrations/     # asyncpg schema migrations
-  worker.py       # Health check + conformance worker
-  tests/          # pytest unit + smoke tests
-website/          # Astro 7 frontend with small React islands
-client-python/    # Python SDK (a2a-registry-client on PyPI)
-hello-world-agent/ # Demo A2A agent (Python), served at hello.a2aregistry.org from GKE; built by deploy-backend.yml
-helm/a2aregistry/ # Kubernetes Helm chart
-.github/workflows/
-  deploy-backend.yml        # test → build → deploy pipeline (main branch)
-  publish.yml               # PyPI client publish
-```
+- `cloudflare/src/index.ts` serves the API, MCP and static assets. The demo has its own entrypoint in `hello-world.ts`.
+- `cloudflare/src/health-entry.ts` handles background checks. Admin reads and operator writes have distinct Access audiences.
+- `cloudflare/migrations/` holds D1 migrations. PostgreSQL scripts and historical schema files support offline recovery.
+- `website/` builds the registry, agent pages, snapshot and sitemaps.
+- `client-python/` contains the separately released SDK.
 
-## Common Commands
+## Common commands
 
-### Backend
-```bash
-cd backend
-uv run uvicorn app.main:app --reload   # dev server
-uv run --extra dev pytest tests/ -v    # run tests
-```
-
-### Frontend
-```bash
-cd website
-npm install && npm run dev             # dev server at http://localhost:5173
-npm run build                          # production build → docs/
-```
-
-### Python Client
-```bash
-cd client-python
-uv run pytest tests/
-uv build
-```
+From the repository root, run `just setup`, then `just db-setup` to prepare local D1. Use `just dev-worker` and `just dev-frontend` in separate terminals. Run `just test-worker`, `just test-frontend` and `just test-tools`. Use a disposable PostgreSQL instance for `just test-recovery`.
 
 ## Key Endpoints (production)
 
@@ -64,30 +36,18 @@ uv build
 - Frontend visual authority is the ledger/register system in `website/src/styles/global.css`: warm paper and its true dark inverse, hairline rules, square corners, no shadows, green only for evidence/links, and amber only for caveats. Prefer dense rows and datasheets over dashboard cards.
 - IBM Plex Sans is for prose and labels; IBM Plex Mono with tabular figures is for identifiers, URLs, versions, timestamps, JSON, and uptime. Tables become labeled rows below 760px; there, search and category span the filter row and conformance and reachability share one. Maintainer notes are neutral ink unless the agent's task probe failed (then amber), and render only `code` and **bold**. The tag filter is URL-only (`?tag=`); category is the browse filter. Preserve the tokenized dark theme, visible focus outlines, and reduced-motion rules.
 - `conformance IS NOT TRUE` = non-standard (includes null/unvalidated)
-- Transport policy lives in `backend/app/utils.py`: card-fetch redirects never go from HTTPS to HTTP (registration, chat, refresh and the worker health check via `get_following_safe_redirects`), and chat and task probes use `guarded_httpx_client(https_only=True)`, which refuses every non-HTTPS request including redirect hops and the endpoint the SDK selects. HTTP-only listings stay discoverable and health-checked with `transport: "http"`, but get no chat, no probe (`INSECURE_TRANSPORT`) and no metadata refresh.
-- Agent lists take `sort=ranked` (default: verified note, uptime band, newest; its keys move between requests, so offset pages can repeat or skip) or `sort=created` (created_at, id ascending; stable to walk). Full walks use `created`, and the website ranks the complete set once with `rankAgents` in `website/src/lib/registryView.js`, mirroring `AGENT_ORDER` in `backend/app/repositories.py`.
-- Rate limits and the Jev spend ceiling live in `backend/app/rate_limits.py`, counted in Postgres (`rate_limit_counters`) so they hold across replicas, the worker and restarts. Clients are keyed on the hop Google's gateway appended (and CF-Connecting-IP only when that hop is Cloudflare and, once `ORIGIN_AUTH_SECRET` is set, the `X-Origin-Auth` header matches it), never on client-supplied X-Forwarded-For. Every Jev request goes through `assess(..., budget=JevBudget(...))`; a refused budget raises before any request is sent, the API answers 429 with Retry-After and the worker defers the card to a later cycle.
-- Agent Card abuse classification is automated only through Jev (`backend/app/card_classifier.py`, pinned `jev-1.13.0`, registry-policy preamble, strongest-question score, threshold 0.45). The stored record plus live card is scored before any write, and metadata plus verdict land in one guarded UPDATE. Public reads require `hidden = false` AND `PUBLIC_REVIEW_SQL`; moderation never writes `hidden`. New or changed content that is flagged or unscorable is held (`pending`/`unscored`) until `POST /admin/agents/{id}/review` with the queue's `card_sha256`; unchanged pre-existing cards are only `flagged`. The `/audit-agent-cards` skill stays as a manual check.
-- MCP server (`backend/app/mcp_server.py`) is mounted at `/mcp/` via `mcp.http_app(stateless_http=True)` — created fresh per lifespan to avoid SessionManager reuse issues in tests
-- No `agents/` directory — the old "Git as database" model was replaced by the live API + PostgreSQL backend
+- See `cloudflare/src/outbound.ts` for outbound request safeguards. Keep the health, probe and card-fetch policies separate.
+- Walk lists with `sort=created` because changing rank can move entries between pages. Compare the website ranking in `website/src/lib/registryView.js` with `cloudflare/src/registry.ts`.
+- D1 stores request limits and Jev reservations. Check `limits.ts` and `moderation.ts` before changing admission or scoring. Use the shared visibility predicate in `registry.ts` on all public reads. Keep pending, unscored and hidden listings out of snapshots.
+- The MCP endpoint is `/mcp/`. Keep its wire contract aligned with `cloudflare/src/contracts/`.
 
-## CI/CD
+## CI and release
 
-`deploy-backend.yml` runs on push to `main` when `backend/`, `website/`, or `helm/` changes:
-1. **Test** — `uv run --extra dev pytest tests/ -v` (uses `astral-sh/setup-uv@v7`)
-2. **Build & Push** — Docker images to GCR (api, worker, frontend)
-3. **Deploy** — Helm upgrade on GKE cluster `clusterkit` in `us-central1`
-4. **Purge** — Cloudflare cache purge after deploy
-
-## Deployment
-
-GKE Autopilot, namespace `a2aregistry`, 1 replica each (api, worker, frontend).
-Resources are right-sized for a personal project — see `helm/a2aregistry/values-prod.yaml`.
-Health check interval: 1800s (30 min).
+PR CI exercises the Worker, website and recovery tooling. The site refresh workflow builds from private D1 with a read-only identity and only promotes an approved main SHA. Check the reviewed release before advancing `CF_SITE_APPROVED_SHA`. Verify the publication, snapshot, sitemap and API after promotion. Client releases use version tags. Keep Access credentials out of builds and logs.
 
 ## Agent Categories
 
-Jev assigns each agent a category in the same request as moderation (primary plus an optional secondary). `backend/app/categories.py` is the single source of truth: Jev's question is built from it, `GET /api/categories` serves it, and the website renders filters and labels from that endpoint. To change categories, edit only that file, then check accuracy with `cd backend && uv run python ../scripts/jev_eval/categories.py` against `scripts/jev_eval/category_labels.json`. Categories never affect moderation or visibility.
+Check both `cloudflare/src/contracts/categories.json` and `jev-questions.json` when changing classification. Compare `GET /api/categories` with the website filters. The evaluation tools under `scripts/jev_eval/` can call a paid provider.
 
 ## Review Queue
 
