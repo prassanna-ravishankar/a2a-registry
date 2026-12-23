@@ -1,18 +1,19 @@
 """Evaluate Jev's category question against labelled cards.
 
-Run from backend/ (it imports the production categories):
+Run from the repository root:
 
-    cd backend && uv run python ../scripts/jev_eval/categories.py [CANDIDATE.json ...]
+    JEV_API_KEY=... uv run python scripts/jev_eval/categories.py [CANDIDATE.json ...]
 
-With no arguments it scores app/categories.py. A candidate is
+With no arguments it scores the Worker's production category question
+(the "category" entry of cloudflare/src/contracts/jev-questions.json). A candidate is
 {"instructions": str, "criteria": {slug: description}}; several run concurrently.
 Cards come from evaluate.py's cache (run it with --refetch to refresh). Accuracy
 is "strict" (Jev's top category is the labelled one) and "lenient" (also counts
 the label's acceptable alternatives), with the dev/hold split shown so wording
 is tuned on dev and judged on hold. Answers are cached per window and variant.
 
-Jev requests made here are deliberately NOT counted against the service-wide Jev
-ceiling (app/rate_limits.py): this is a manual, operator-run tool. Run it knowing
+Jev requests made here are deliberately NOT counted against the registry's Jev
+ceiling (cloudflare/src/limits.ts): this is a manual, operator-run tool. Run it knowing
 it spends outside that budget.
 """
 
@@ -23,21 +24,14 @@ import json
 import sys
 from pathlib import Path
 
-from app.card_classifier import CardClassifierError, card_windows
-from app.categories import CATEGORIES, CATEGORY_INSTRUCTIONS
-from app.config import settings
 from typesafe_sdk import AsyncTypeSafeClient, Choice
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import jev  # noqa: E402
+
 CACHE = Path("/tmp/a2a-jev-eval/categories")
 CONCURRENCY = 48  # Jev throughput peaks here (~120 calls/s); higher is throttled.
-
-
-def production_variant() -> dict:
-    return {
-        "instructions": CATEGORY_INSTRUCTIONS,
-        "criteria": {c.slug: c.description for c in CATEGORIES},
-    }
 
 
 async def score(client, sem, cards: dict, variant: dict) -> dict:
@@ -51,15 +45,15 @@ async def score(client, sem, cards: dict, variant: dict) -> dict:
         if path.exists():
             return json.loads(path.read_text())
         async with sem:
-            reply = await client.system_one(text, question, model=settings.jev_model)
+            reply = await client.system_one(text, question, model=jev.MODEL)
         probs = dict(reply.answers["category"].probabilities)
         path.write_text(json.dumps(probs))
         return probs
 
     async def card(cid: str, c: dict):
         try:
-            windows = card_windows(c)
-        except CardClassifierError:
+            windows = jev.card_windows(c)
+        except jev.CardTooLargeError:
             return cid, None
         total = collections.Counter()
         for probs in await asyncio.gather(*(window(w) for w in windows)):
@@ -94,14 +88,14 @@ def report(name: str, dists: dict, labels: dict) -> None:
 
 
 async def main() -> None:
-    if not settings.jev_api_key:
+    if not jev.API_KEY:
         raise SystemExit("Set JEV_API_KEY")
     CACHE.mkdir(parents=True, exist_ok=True)
     cards = json.loads(Path("/tmp/a2a-jev-eval/cards.json").read_text())
     labels = json.loads((HERE / "category_labels.json").read_text())
-    variants = {"production": production_variant()}
+    variants = {"production": jev.category_variant()}
     variants.update({Path(p).stem: json.loads(Path(p).read_text()) for p in sys.argv[1:]})
-    client = AsyncTypeSafeClient(api_key=settings.jev_api_key)
+    client = AsyncTypeSafeClient(api_key=jev.API_KEY)
     sem = asyncio.Semaphore(CONCURRENCY)
     results = await asyncio.gather(*(score(client, sem, cards, v) for v in variants.values()))
     for name, dists in zip(variants, results):

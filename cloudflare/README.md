@@ -12,31 +12,31 @@ The baseline migration consolidates the 13 PostgreSQL migrations. It preserves p
 
 ## Registry contract
 
-From the repository root, check the stable GKE fixture using Python 3.9+.
+`contract/gke-stable.json` is the stable contract captured from the original FastAPI registry before cutover. From the repository root, check a registry against it using Python 3.9+.
 
 ```sh
 python3 cloudflare/contract/registry.py https://a2aregistry.org \
   --alias https://www.a2aregistry.org --stable --against cloudflare/contract/gke-stable.json
 ```
 
-Stable mode checks slash redirects, route boundaries, CORS, validation, denied admin reads, discovery documents and MCP initialization and tool schemas. It hashes canonical OpenAPI JSON and captures status and media type for HTML pages. The slash redirects currently produce an HTTP `Location` on GKE. The capture records the scheme and the path without following redirects. The `www` check verifies that the HTTPS apex redirect preserves the path and query.
+Stable mode checks slash redirects, route boundaries, CORS, validation, denied admin reads, discovery documents and MCP initialization and tool schemas. It hashes canonical OpenAPI JSON and captures status and media type for HTML pages. The slash redirects produced an HTTP `Location` on the original registry. The capture records the scheme and the path without following redirects. The `www` check verifies that the HTTPS apex redirect preserves the path and query.
 
 Capture live values to a private directory for comparison with an equivalent registry.
 
 ```sh
 capture_dir=$(mktemp -d)
 python3 cloudflare/contract/registry.py https://a2aregistry.org \
-  --alias https://www.a2aregistry.org --out "$capture_dir/gke.json"
+  --alias https://www.a2aregistry.org --out "$capture_dir/live.json"
 ```
 
-The default sample exercises public API reads and calls every MCP tool. `--full` walks every public agent in created order and captures detail, health, and 30- and 90-day uptime responses. Use it on the source and target at the same data watermark. On the legacy Google source only, `--admin` includes authenticated snapshot, flag, and review reads on an HTTPS origin using `REGISTRY_CONTRACT_ADMIN_KEY`. Keep these files outside the repository. Run the target against the file with `--against`, using the same mode and alias coverage. The comparator reports changed field paths, preserves array ordering, and ignores JSON object key order. Live data and generated timestamps can differ between captures. The data PR will define the watermark and account for approved cutover differences.
+The default sample exercises public API reads and calls every MCP tool. `--full` walks every public agent in created order and captures detail, health, and 30- and 90-day uptime responses. Use it on the source and target at the same data watermark. Keep these files outside the repository. Run the target against the file with `--against`, using the same mode and alias coverage. The comparator reports changed field paths, preserves array ordering, and ignores JSON object key order. Live data and generated timestamps can differ between captures. The data PR will define the watermark and account for approved cutover differences.
 
-The GKE run sends GET, OPTIONS and read-only MCP RPCs. Successful writes are covered by the isolated FastAPI tests in `backend/tests/test_endpoints.py`, `test_admin_restore.py`, `test_self_service_refresh.py`, and `test_review_visibility_db.py`. Port those cases alongside the Worker write endpoints.
+A live run sends GET, OPTIONS and read-only MCP RPCs. Successful writes are covered by the seeded Miniflare suite.
 
 ## Foundation spikes
 
 - **A2A SDK**. `test/a2a-fetch.test.ts` verifies injected `fetchImpl` for discovery and for both legacy JSON-RPC and HTTP+JSON chat in the Workers runtime. Pass the guarded implementation to the card resolver and both transport factories. The HTTPS rules will use #259 as their spec.
-- **Jev**. Run `uv run --project backend --locked python cloudflare/spikes/jev_wire.py` from the root. The mocked SDK sends a bearer-authenticated JSON POST to `https://api.typesafe.ai/v1/systemone` with `state`, `model`, and a map of named `questions`. The response has `model`, named `answers`, and token `usage`. Port how the classifier consumes Noul probabilities and category Choice probabilities. [TypeSafe Python SDK](https://jev.pro/api/python-sdk/)
+- **Jev**. Run `uv run --locked python cloudflare/spikes/jev_wire.py` from the root. The mocked SDK sends a bearer-authenticated JSON POST to `https://api.typesafe.ai/v1/systemone` with `state`, `model`, and a map of named `questions`. The response has `model`, named `answers`, and token `usage`. Port how the classifier consumes Noul probabilities and category Choice probabilities. [TypeSafe Python SDK](https://jev.pro/api/python-sdk/)
 - **Snapshot build credential**. Cloudflare documents `D1 Read` for REST queries and requires `D1 Write` for export. Use a separate read-scoped token for CI queries and verify the scope on the approved database. [D1 query API](https://developers.cloudflare.com/api/resources/d1/subresources/database/methods/query/) · [D1 export permissions](https://developers.cloudflare.com/d1/observability/debug-d1/#error-10000)
 - **Health history import**. Run `npm run bench:import` from this directory. It imports 2.6 million synthetic health checks on local D1 and verifies the resulting row count. The local spike loaded 266.7 MB of SQL in 182.8 seconds (14,223 rows/s), excluding SQL generation. Measure hosted timing during the approved shadow import. [D1 import limits](https://developers.cloudflare.com/d1/platform/limits/)
 
@@ -53,7 +53,7 @@ npm test
 npm run dev -- --ip 127.0.0.1 --port 8767
 ```
 
-Run the GKE stable contract against the Worker from a second terminal in this directory:
+Run the stable contract against the Worker from a second terminal in this directory:
 
 ```sh
 python3 contract/registry.py http://127.0.0.1:8767 \
@@ -64,13 +64,13 @@ The API-only check covers the Worker routes and compares paths for origin-genera
 
 The uptime endpoint and snapshot combine daily totals with raw checks on the partial cutoff day. They use successful, timed checks for average latency and return up to 100 raw history points. The D1 update trigger advances `updated_at` on ordinary updates and preserves a timestamp explicitly supplied by an importer. Admin review writes record the decision and update the agent in one D1 transaction.
 
-Refresh the static contracts from the repository root with `uv run --project backend --locked python cloudflare/contract/export_backend.py`. The deployed Worker uses these OpenAPI, discovery, MCP metadata, category, probe-note, and Jev question exports alongside its live handlers. Full parity requires a common data watermark. SQLite LIKE folds ASCII case only. This affects search, author filters, and host duplicate matching. Count non-ASCII names, authors, and hosts in the import verification and compare those cases explicitly. The source only sorts skills by count, so compare tied skills separately. Snapshot responses are generated on demand using a single ranked agent selection and remain private.
+The files in `src/contracts` are the source of truth for the OpenAPI document, discovery documents, MCP metadata, categories, probe notes and Jev questions. They were exported once from the retired FastAPI registry (its code remains in git history at 6df225a) and are now edited directly. The deployed Worker serves them alongside its live handlers, and `scripts/jev_eval` scores the same Jev questions. Full parity requires a common data watermark. SQLite LIKE folds ASCII case only. This affects search, author filters, and host duplicate matching. Count non-ASCII names, authors, and hosts in the import verification and compare those cases explicitly. The source only sorts skills by count, so compare tied skills separately. Snapshot responses are generated on demand using a single ranked agent selection and remain private.
 
 The API uses `JEV_API_KEY` and optional `POSTHOG_API_KEY` Worker bindings at runtime. Local integration tests supply synthetic values. The checked-in Wrangler target uses a local D1 placeholder. The first use of the Terraform-minted deploy credential is the authorized hosted shadow deployment and D1 import.
 
 Task probes follow same-origin HTTPS 307 and 308 responses with the original POST. User chat and other POST redirects stop at the redirect response. The probe maps Cloudflare's documented DNS and prohibited-address diagnostics to the registry categories. Verify any opaque runtime refusal in the hosted shadow. [Cloudflare debug headers](https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-error-headers/) · [Cloudflare prohibited IP error](https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-1xxx-errors/error-1002/)
 
-Regenerate the synthetic card's reference review hash from the repository root with `uv run --project backend --locked python cloudflare/contract/fingerprint_fixture.py`. The Worker test compares with that Python hash and covers integral floats, wide integers, high-precision decimals, and Unicode keys.
+The synthetic card's reference review hash in the Worker test is a fixed vector produced by the retired Python registry. The test compares with it and covers integral floats, wide integers, high-precision decimals, and Unicode keys.
 
 ### Cutover write fence
 
@@ -131,7 +131,7 @@ Hand only the new assets directory to the separate publisher. Replace the whole 
 
 #### Enable the GitHub refresh
 
-`refresh-cloudflare-site.yml` runs on main at minute 17 or by manual dispatch, under the production environment and `deploy-production` lock. Keep `CF_SITE_REFRESH_ENABLED` unset until Google refresh is paused and the public site is active with `WRITE_FENCE=0`. Set repository variables `REGISTRY_PRIVATE_D1_ID` and `CF_SITE_APPROVED_SHA` to the verified private database and exact reviewed main commit. Provision `REGISTRY_D1_READ_TOKEN` in production and the existing `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` secrets. The latter must support Worker versions and deployments, zone lookup and purge. Optional `VITE_POSTHOG_KEY` is public browser configuration. Enable with the exact repository value `CF_SITE_REFRESH_ENABLED=true` and dispatch once.
+`refresh-cloudflare-site.yml` runs on main at minute 17 or by manual dispatch, under the production environment and `deploy-production` lock. Keep `CF_SITE_REFRESH_ENABLED` unset until the public site is active with `WRITE_FENCE=0`. Set repository variables `REGISTRY_PRIVATE_D1_ID` and `CF_SITE_APPROVED_SHA` to the verified private database and exact reviewed main commit. Provision `REGISTRY_D1_READ_TOKEN` in production and the existing `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` secrets. The latter must support Worker versions and deployments, zone lookup and purge. Optional `VITE_POSTHOG_KEY` is public browser configuration. Enable with the exact repository value `CF_SITE_REFRESH_ENABLED=true` and dispatch once.
 
 The job checks generated pages, sitemap and snapshot against the public projection. Wrangler uploads an inactive version with the existing secrets and variables preserved. The job rechecks visible IDs and timestamps, Worker script ETag, runtime, exact database and binding names, fence and active deployment before promotion. It leaves routes and schedules unchanged. Promotion purges the registry zone cache and checks the public home, API health, sitemap index, snapshot and a listing. A failed post-promotion check requires inspection of the live version. The job logs the prior version for rollback.
 
@@ -155,9 +155,9 @@ npx wrangler dev --local --config wrangler.shadow.jsonc --persist-to .wrangler/s
 
 Compare from a second shell using `python3 contract/registry.py http://127.0.0.1:18767 --api-only --stable --against contract/gke-stable.json`.
 
-The PostgreSQL rehearsal tests use a disposable database supplied through `TEST_DATABASE_URL`. Run `uv run --locked --project backend python cloudflare/scripts/test_shadow.py` from the repository root. Tests create and remove a private test schema, apply all source migrations and verify a re-import using the D1 schema.
+The PostgreSQL rehearsal tests use a disposable database supplied through `TEST_DATABASE_URL`. The root `pyproject.toml` provides their only third-party dependency, asyncpg, and `postgres-migrations/` holds the PostgreSQL schema they apply. Run `uv run --locked python cloudflare/scripts/test_shadow.py` from the repository root. Tests create and remove a private test schema, apply all source migrations and verify a re-import using the D1 schema.
 
-The separate read-only source tool takes `REGISTRY_SOURCE_DSN` from the process environment. Run `uv run --locked --project backend python cloudflare/scripts/shadow.py --preflight` for aggregate counts. No source values or IDs appear in the report. Field counts overlap when the same agent triggers multiple checks. The scan is conservative. Matches need review and clean results still require review before a hosted load.
+The separate read-only source tool takes `REGISTRY_SOURCE_DSN` from the process environment. Run `uv run --locked python cloudflare/scripts/shadow.py --preflight` for aggregate counts. No source values or IDs appear in the report. Field counts overlap when the same agent triggers multiple checks. The scan is conservative. Matches need review and clean results still require review before a hosted load.
 
 After approval, `--output /private/new-directory` creates a local SQLite copy, manifest and ordered SQL files for an empty shadow. It rejects flagged listings by default. Explicit `--quarantine` skips each entire flagged listing and its health checks, recording the parity gap in the manifest. The same read-only repeatable-read transaction selects both tables at one watermark. Counts and SHA-256 digests cover rows ordered by primary key, with sorted JSON keys and UTC timestamps at microsecond precision. Import SQL files in lexical order into a fresh migrated D1. A failed import requires fresh state before retry.
 
@@ -172,8 +172,8 @@ Stored card fields, including nested JSON keys and strings, flag details and mai
 Use two complete local SQLite copies of the D1 schema, one at the cutover freeze and one at the rollback freeze. The partial public shadow omits operational records and cannot be used here. With `TEST_DATABASE_URL` pointing to disposable PostgreSQL 16, run from the repository root:
 
 ```sh
-uv run --locked --project backend python cloudflare/scripts/test_reverse.py
-uv run --locked --project backend python cloudflare/scripts/reverse_rehearsal.py baseline.sqlite current.sqlite
+uv run --locked python cloudflare/scripts/test_reverse.py
+uv run --locked python cloudflare/scripts/reverse_rehearsal.py baseline.sqlite current.sqlite
 ```
 
 The rehearsal creates a fresh PostgreSQL schema inside a transaction, loads the baseline and replays new registrations, listing updates, flags and moderation actions. It checks typed results, reports the next minimum sequence IDs and always rolls back. PostgreSQL generates `updated_at` on update. Hard deletions, edits to append-only records, schema drift and incompatible column values block the rehearsal. Before a live rollback, independently verify that the old PostgreSQL baseline is still frozen, including sequence positions. Health samples and transient rate counters stay outside this reverse delta.
@@ -182,7 +182,7 @@ The rehearsal creates a fresh PostgreSQL schema inside a transaction, loads the 
 
 After building the local D1 website, run `npx wrangler dev --local --config wrangler.site.jsonc --ip 127.0.0.1 --port 8767`. In another shell under `cloudflare/`, run `node scripts/check-site.mjs http://127.0.0.1:8767`. PR CI uses the synthetic contract seed and exercises the same combined Worker. The site configuration binds the local D1 database and the generated asset directory. Run the Worker first on every request so static HTML never skips the admin gate. [Cloudflare static asset routing](https://developers.cloudflare.com/workers/static-assets/binding/)
 
-For a hosted setup, configure Cloudflare Access for the dashboard, its `/assets/Admin.*.js` entry chunk and the admin API. Set `ACCESS_TEAM_DOMAIN` to the HTTPS team origin without a trailing slash and `ACCESS_AUD` to the application audience. The Worker checks the signed Access assertion, issuer, expiration and audience. Missing settings deny access. The separate reader verifies this assertion for each asset and flag read. The main Worker denies privileged API calls unless a distinct `ACCESS_OPERATOR_AUD` is configured and the assertion matches it. Mutations also require `X-Registry-Action: moderate` and reject foreign browser origins. Keep operator access unconfigured on the public deployment. The captured Google OpenAPI file and legacy automation still describe Google’s key-based endpoints. Replace those clients and publish the revised contract before retiring Google. [Cloudflare Access JWT validation](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/validating-json/)
+For a hosted setup, configure Cloudflare Access for the dashboard, its `/assets/Admin.*.js` entry chunk and the admin API. Set `ACCESS_TEAM_DOMAIN` to the HTTPS team origin without a trailing slash and `ACCESS_AUD` to the application audience. The Worker checks the signed Access assertion, issuer, expiration and audience. Missing settings deny access. The separate reader verifies this assertion for each asset and flag read. The main Worker denies privileged API calls unless a distinct `ACCESS_OPERATOR_AUD` is configured and the assertion matches it. Mutations also require `X-Registry-Action: moderate` and reject foreign browser origins. Keep operator access unconfigured on the public deployment. The OpenAPI contract in `src/contracts/openapi.json` still describes the original registry's key-based admin endpoints. Revise and publish it separately. [Cloudflare Access JWT validation](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/validating-json/)
 
 Before switching operator automation, verify the approved Access service-token flow also covers PUT and DELETE on agent records and PATCH on agent notes, while keeping public GETs available. The local CI rehearsal requires no account credentials. A production rollout also needs a private D1 build source, verified asset upload and the hosted account bindings.
 

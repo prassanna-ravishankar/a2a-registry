@@ -28,7 +28,7 @@ class ReverseRecoveryTest(unittest.IsolatedAsyncioTestCase):
         await pg.execute(f"CREATE SCHEMA {schema}")
         self.addAsyncCleanup(pg.execute, f"DROP SCHEMA {schema} CASCADE")
         await pg.execute(f"SET search_path = {schema}, public")
-        for path in sorted((ROOT / "backend/migrations/versions").glob("*.sql")):
+        for path in sorted((ROOT / "cloudflare/postgres-migrations").glob("*.sql")):
             await pg.execute(path.read_text())
         await pg.execute("""
             INSERT INTO agents(protocol_version,name,description,author,well_known_uri,url,version,

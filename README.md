@@ -149,68 +149,51 @@ Operators can identify our probes by User-Agent: `A2A-Registry-TaskProbe/1.0` fo
 
 ## Architecture
 
-```
-┌─────────────────────────────────────────────────────────────┐
-│                    a2aregistry.org                          │
-├─────────────────────────────────────────────────────────────┤
-│  Frontend (React)  │  API (FastAPI)  │  Worker (Background) │
-│   - Browse agents  │  - CRUD agents  │  - Health checks     │
-│   - Search/filter  │  - Registration │  - Uptime tracking   │
-│   - Agent details  │  - MCP server   │  - Conformance check │
-└─────────────────────────────────────────────────────────────┘
-                              │
-                      ┌───────┴───────┐
-                      │  PostgreSQL   │
-                      │  (Cloud SQL)  │
-                      └───────────────┘
-```
-
-**Deployment**: GKE Autopilot with Helm charts (see `/helm/a2aregistry/`)
+The registry runs on Cloudflare. The `cloudflare/` Workers serve the API, the MCP server and the static website from one origin, store listings and health history in D1, and run health checks and task probes from a scheduled queue. Jev classifies Agent Cards for abuse and assigns categories. See [`cloudflare/README.md`](cloudflare/README.md) for local development, contracts, site refresh, and the freeze and recovery tooling.
 
 ## Project Structure
 
 ```
 a2a-registry/
-├── backend/          # FastAPI application + MCP server
-│   ├── app/          # API routes, models, repositories, MCP
-│   ├── migrations/   # Database schema
-│   └── worker.py     # Health check background service
-├── website/          # React frontend
+├── cloudflare/       # Registry, health, site, admin and Hello World Workers; D1 migrations; contracts
+│   └── scripts/      # Site build and release, private transfer, freeze and PostgreSQL recovery
+├── website/          # Astro site and admin dashboard, built into the site Worker's assets
 ├── client-python/    # Python SDK (published to PyPI)
-├── hello-world-agent/ # Example A2A agent (Cloudflare Worker)
-├── helm/             # Kubernetes deployment charts
-└── .github/          # CI/CD workflows
+├── scripts/          # Operator tools: card audits, Jev evaluation, agent export
+└── .github/          # CI, site refresh, operator and PyPI workflows
 ```
 
 ## Development
 
-### Local Setup
+### Worker and API
 
 ```bash
-docker-compose up
-# API: http://localhost:8000
-# Frontend: http://localhost:5173
+cd cloudflare
+npm ci
+npm run db:migrate
+npm test
+npm run dev -- --ip 127.0.0.1 --port 8767
 ```
 
-### Backend
-
-```bash
-cd backend
-uv run uvicorn app.main:app --reload
-```
-
-### Frontend
+### Website
 
 ```bash
 cd website
 npm install && npm run dev
 ```
 
+### Operator tools
+
+```bash
+uv sync --extra dev
+uv run pytest
+```
+
 ## Contributing
 
 - **Register your agent** — use the API above
 - **Report issues** — [GitHub Issues](https://github.com/prassanna-ravishankar/a2a-registry/issues)
-- **Improve the code** — PRs welcome for backend, frontend, and infra
+- **Improve the code** — PRs welcome for the Workers, website, and client
 
 ## Links
 

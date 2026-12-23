@@ -196,7 +196,7 @@ async def rehearse(pg, before, after):
         schema = "rehearsal_" + uuid4().hex
         await pg.execute(f"CREATE SCHEMA {schema}")
         await pg.execute(f"SET LOCAL search_path = {schema}, public")
-        for path in sorted((ROOT / "backend/migrations/versions").glob("*.sql")):
+        for path in sorted((ROOT / "cloudflare/postgres-migrations").glob("*.sql")):
             await pg.execute(path.read_text())
         frozen = await seed_baseline(pg, before)
         return await apply_restored(pg, before, after, frozen)

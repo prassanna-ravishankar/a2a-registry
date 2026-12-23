@@ -81,7 +81,7 @@ def expect(label, response, *statuses):
     return response
 
 
-def capture(base, *, stable=False, full=False, admin_key=None, alias=None, api_only=False):
+def capture(base, *, stable=False, full=False, alias=None, api_only=False):
     cases = {}
 
     def get(path, *statuses, keep_body=True, headers=None, prefix="GET"):
@@ -153,14 +153,6 @@ def capture(base, *, stable=False, full=False, admin_key=None, alias=None, api_o
             for days in (30, 90):
                 get(f"/api/agents/{agent_id}/uptime?period_days={days}", 200, 404)
 
-        if admin_key:
-            headers = {"X-Admin-Key": admin_key}
-            for path in ADMIN_ROUTES:
-                get(path, 200, headers=headers, prefix="ADMIN GET")
-            get(admin_review, 404, headers=headers, prefix="ADMIN GET")
-            if agent_ids:
-                get(f"/api/admin/agents/{agent_ids[0]}/review", 200, headers=headers, prefix="ADMIN GET")
-
     mcp_headers = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
 
     def rpc(label, method, params, request_id=1):
@@ -196,7 +188,7 @@ def capture(base, *, stable=False, full=False, admin_key=None, alias=None, api_o
         wrapped = expected.get("result") if isinstance(expected, dict) and set(expected) == {"result"} else None
         if not isinstance(wrapped, dict) or wrapped.get("id") != agent["id"]:
             raise ContractError("MCP get_agent found: expected the selected agent under structuredContent.result")
-        # Compare the wire shape while allowing GKE and local D1 to use different agents.
+        # Compare the wire shape while allowing the captured registry and local D1 to use different agents.
         cases["MCP get_agent found"]["body"] = {"structuredContent": {"result": "selected agent"}, "isError": False}
     if not stable:
         for name, arguments in (
@@ -286,16 +278,12 @@ def main():
     outputs = parser.add_mutually_exclusive_group(required=True)
     outputs.add_argument("--out", type=Path, help="Create a new capture file")
     outputs.add_argument("--against", type=Path, help="Compare with an existing capture")
-    parser.add_argument("--admin", action="store_true", help="Use REGISTRY_CONTRACT_ADMIN_KEY for authenticated reads")
     parser.add_argument("--api-only", action="store_true", help="Compare Worker API and MCP, excluding website and alias paths")
     args = parser.parse_args()
     base = args.base_url
-    key = os.environ.get("REGISTRY_CONTRACT_ADMIN_KEY") if args.admin else None
-    if args.admin and (not key or not base.startswith("https://") or args.stable):
-        parser.error("--admin requires an HTTPS origin, REGISTRY_CONTRACT_ADMIN_KEY, and sample or full mode")
 
     try:
-        result = capture(base, stable=args.stable, full=args.full, admin_key=key, alias=args.alias, api_only=args.api_only)
+        result = capture(base, stable=args.stable, full=args.full, alias=args.alias, api_only=args.api_only)
         if args.out:
             # Exclusive control of the output path and permissions. Authenticated
             # captures contain private moderation data and must stay out of Git.

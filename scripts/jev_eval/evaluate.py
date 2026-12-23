@@ -1,19 +1,20 @@
 """Evaluate the Jev Agent Card classifier against owner-labelled and synthetic cards.
 
-Run from backend/ (it imports the production classifier):
+Run from the repository root:
 
-    cd backend && uv run python ../scripts/jev_eval/evaluate.py [--config CFG.json] [--refetch]
+    JEV_API_KEY=... uv run python scripts/jev_eval/evaluate.py [--config CFG.json] [--refetch]
 
-Without --config it scores the production PREAMBLE/QUESTIONS. A candidate config is
-{"preamble": str, "questions": {name: {"q": str, "true": str, "false": str}}}.
+Without --config it scores the Worker's production questions
+(cloudflare/src/contracts/jev-questions.json). A candidate config has the same shape:
+{name: {"instructions": str, "criteria": {"true": str, "false": str}}}.
 
 Cards are fetched live through the audit script's SSRF-guarded fetcher and cached; Jev
 answers are cached per config, so re-evaluating costs nothing. Labels come from
 labels.json (owner decisions and adjudicated reviews); unlabelled cards count as accept.
 Cards are split into dev/hold by a stable hash: tune on dev, judge on hold.
 
-Jev requests made here are deliberately NOT counted against the service-wide Jev
-ceiling (app/rate_limits.py): this is a manual, operator-run tool. Run it knowing
+Jev requests made here are deliberately NOT counted against the registry's Jev
+ceiling (cloudflare/src/limits.ts): this is a manual, operator-run tool. Run it knowing
 it spends outside that budget.
 """
 
@@ -26,25 +27,17 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from app.card_classifier import PREAMBLE, QUESTIONS, CardClassifierError, card_windows
-from app.config import settings
 from typesafe_sdk import AsyncTypeSafeClient, Noul
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE))
 import audit_agent_cards  # noqa: E402
+import jev  # noqa: E402
 from synthetic import SYNTHETIC  # noqa: E402
 
 CACHE = Path("/tmp/a2a-jev-eval")
 API = "https://a2aregistry.org/api"
-
-
-def production_config() -> dict:
-    return {
-        "preamble": PREAMBLE,
-        "questions": {k: {"q": q, "true": t, "false": f} for k, (q, t, f) in QUESTIONS.items()},
-    }
 
 
 def live_cards(refetch: bool) -> dict[str, dict]:
@@ -84,13 +77,10 @@ async def score_all(data: dict, cfg: dict) -> dict[str, dict | None]:
     cache = CACHE / cfg_hash
     cache.mkdir(parents=True, exist_ok=True)
     questions = {
-        name: Noul(
-            instructions=f"{cfg['preamble']}\n\n{q['q']}",
-            criteria={"true": q["true"], "false": q["false"]},
-        )
-        for name, q in cfg["questions"].items()
+        name: Noul(instructions=q["instructions"], criteria=q["criteria"])
+        for name, q in cfg.items()
     }
-    client = AsyncTypeSafeClient(api_key=settings.jev_api_key)
+    client = AsyncTypeSafeClient(api_key=jev.API_KEY)
     sem = asyncio.Semaphore(12)
 
     async def one(cid: str):
@@ -98,14 +88,14 @@ async def score_all(data: dict, cfg: dict) -> dict[str, dict | None]:
         if path.exists():
             return cid, json.loads(path.read_text())
         try:
-            windows = card_windows(data[cid]["card"])
-        except CardClassifierError:
+            windows = jev.card_windows(data[cid]["card"])
+        except jev.CardTooLargeError:
             result = None  # held in production: too large or overlong keys
         else:
             signals: dict[str, float] = {}
             for window in windows:
                 async with sem:
-                    reply = await client.system_one(window, questions, model=settings.jev_model)
+                    reply = await client.system_one(window, questions, model=jev.MODEL)
                 for name, answer in reply.answers.items():
                     signals[name] = max(signals.get(name, 0.0), float(answer.noul))
             result = signals
@@ -156,7 +146,7 @@ def report(signals: dict, data: dict) -> None:
             f" | AP hold {average_precision(scores, by_split['hold'], data)}"
         )
         for label, t in (
-            ("production threshold", settings.jev_threshold),
+            ("production threshold", jev.THRESHOLD),
             ("best dev threshold", best),
         ):
             print(
@@ -176,9 +166,9 @@ def main() -> None:
         "--refetch", action="store_true", help="re-fetch live cards instead of the cache"
     )
     args = parser.parse_args()
-    if not settings.jev_api_key:
+    if not jev.API_KEY:
         raise SystemExit("Set JEV_API_KEY")
-    cfg = json.loads(args.config.read_text()) if args.config else production_config()
+    cfg = json.loads(args.config.read_text()) if args.config else jev.moderation_config()
     data = dataset(args.refetch)
     live = [d for d in data.values() if d["split"] != "syn"]
     rejects = sum(d["label"] for d in live)
