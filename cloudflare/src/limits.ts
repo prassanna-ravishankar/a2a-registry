@@ -24,11 +24,13 @@ export const recheck = (id: string): Limit[] => [
   [`recheck-agent:${id}`, 4, hour, "This agent was rechecked recently. Retry after the time in the Retry-After header."],
 ];
 
+const backgroundDaily = 2000, submissionsDaily = 200;
+
 export function jevLimits(client?: string): Limit[] {
-  const ceiling: Limit = ["jev", 1200, day, capacity];
-  if (!client) return [["jev-background", 1000, day, capacity], ceiling];
+  const ceiling: Limit = ["jev", backgroundDaily + submissionsDaily, day, capacity];
+  if (!client) return [["jev-background", backgroundDaily, day, capacity], ceiling];
   return [[`jev-client:${client}`, 60, day], ["jev-submissions-hour", 60, hour, capacity],
-    ["jev-submissions", 200, day, capacity], ceiling];
+    ["jev-submissions", submissionsDaily, day, capacity], ceiling];
 }
 
 export async function meter(db: D1Database, limits: Limit[], cost: number) {
