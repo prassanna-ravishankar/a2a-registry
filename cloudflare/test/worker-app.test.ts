@@ -4,6 +4,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { env } from "cloudflare:workers";
 import { applyD1Migrations, createExecutionContext, createMessageBatch, createScheduledController } from "cloudflare:test";
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
+import { jevLimits, meter } from "../src/limits";
 import worker from "../src";
 import { cardRecord } from "../src/writes";
 import type { HealthJob } from "../src/health-worker";
@@ -238,6 +239,30 @@ test("records a valid flag and rate limits further requests across Worker reques
   expect(await env.DB.prepare("SELECT flag_count FROM agents WHERE id = ?").bind(agentId).first("flag_count")).toBe(5);
   expect(await env.DB.prepare("SELECT count(*) n FROM agent_flags WHERE ip_address IS NULL").first()).toEqual({ n: 5 });
   expect(await env.DB.prepare("SELECT scope,used FROM rate_limit_counters").first()).toEqual({ scope: "flag:unknown", used: 5 });
+});
+
+test("Jev preserves 200 submission units after 2000 background checks per UTC day", async () => {
+  const reserve = (units: number, client?: string) => meter(env.DB, jevLimits(client), units);
+  const started = Date.now();
+  const clock = vi.spyOn(Date, "now");
+  try {
+    const midnight = Math.floor(started / 86_400_000) * 86_400_000;
+    clock.mockReturnValue(midnight);
+    await reserve(1000);
+    await reserve(1000);
+    await expect(reserve(1)).rejects.toMatchObject({ status: 429 });
+    for (let hour = 0; hour < 4; hour++) {
+      clock.mockReturnValue(midnight + hour * 3_600_000);
+      await reserve(50, "client-" + hour);
+    }
+    await expect(reserve(1, "other")).rejects.toMatchObject({ status: 429 });
+    expect(await env.DB.prepare("SELECT used FROM rate_limit_counters WHERE scope = 'jev'").first("used")).toBe(2200);
+    clock.mockReturnValue(midnight + 86_400_000);
+    await reserve(1);
+    await reserve(1, "other");
+  } finally {
+    clock.mockRestore();
+  }
 });
 
 test("reported addresses and metering keep the same IPv4 and IPv6 normalization", async () => {
